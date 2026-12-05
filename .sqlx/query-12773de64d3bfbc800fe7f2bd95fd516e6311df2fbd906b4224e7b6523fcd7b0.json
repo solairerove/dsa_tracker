@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO settings (id, timezone) VALUES (1, $1) ON CONFLICT (id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "12773de64d3bfbc800fe7f2bd95fd516e6311df2fbd906b4224e7b6523fcd7b0"
+}

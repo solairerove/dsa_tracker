@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Вход · DSA Tracker{% endblock %}
+{% block content %}
+<form class="login" method="post" action="/login">
+  <h1>DSA Tracker</h1>
+  {% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+  <label for="password">Пароль</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">Войти</button>
+</form>
+{% endblock %}
