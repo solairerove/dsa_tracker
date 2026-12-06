@@ -1,0 +1,26 @@
+<li class="row">
+  <div class="head">
+    <span class="num">#{{ item.number }}</span>
+    <span class="title">{{ item.title }}</span>
+    <span class="diff">{{ item.letter() }}</span>
+    <span class="pat">{{ item.pattern }}</span>
+  </div>
+  <div class="meta">
+    <span class="bars">{% for b in item.bars() %}<i class="bar {{ b }}"></i>{% endfor %}</span>
+    <span class="due{% if item.days_left < 0 %} overdue{% endif %}">{{ item.due_label() }}</span>
+  </div>
+  <form class="attempt" method="post" action="/attempts" hx-post="/attempts" hx-target="#queue" hx-swap="outerHTML">
+    <input type="hidden" name="problem" value="{{ item.number }}">
+    <div class="actions">
+      <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" placeholder="мин" aria-label="Минуты">
+      <button type="submit" name="help" value="None" class="res clean">Сам</button>
+      <button type="submit" name="help" value="Notes" class="res slow">По заметкам</button>
+      <button type="submit" name="help" value="Solution" class="res reset">Подсмотрел</button>
+    </div>
+    <details class="more">
+      <summary aria-label="Заметка и дата">✎</summary>
+      <textarea name="note" rows="2" placeholder="Заметка"></textarea>
+      <label>Дата <input type="date" name="solved_on" value="{{ q.today }}"></label>
+    </details>
+  </form>
+</li>

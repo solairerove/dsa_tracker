@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Новая попытка · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Новая попытка</h1>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form class="card newform" method="post" action="/attempts">
+  <label>Номер
+    <input id="number" type="number" name="problem" required min="1" step="1" inputmode="numeric" value="{{ form.problem }}">
+  </label>
+  <p id="hint" class="hint"></p>
+  <label>Название
+    <input id="title" type="text" name="title" required maxlength="200" value="{{ form.title }}">
+  </label>
+  <label>Сложность
+    <select id="difficulty" name="difficulty" required>
+      <option value="">—</option>
+      <option value="Easy"{% if form.diff_is("Easy") %} selected{% endif %}>Easy</option>
+      <option value="Medium"{% if form.diff_is("Medium") %} selected{% endif %}>Medium</option>
+      <option value="Hard"{% if form.diff_is("Hard") %} selected{% endif %}>Hard</option>
+    </select>
+  </label>
+  <label>Паттерн
+    <select id="pattern" name="pattern_id" required>
+      <option value="">—</option>
+      {% for p in patterns %}
+      <option value="{{ p.id }}"{% if form.pat_is(p.id) %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Минуты
+    <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" value="{{ form.minutes }}">
+  </label>
+  <label>Заметка
+    <textarea name="note" rows="2">{{ form.note }}</textarea>
+  </label>
+  <label>Дата
+    <input type="date" name="solved_on" value="{% if form.solved_on.is_empty() %}{{ today }}{% else %}{{ form.solved_on }}{% endif %}">
+  </label>
+  <div class="actions big">
+    <button type="submit" name="help" value="None" class="res clean">Сам</button>
+    <button type="submit" name="help" value="Notes" class="res slow">По заметкам</button>
+    <button type="submit" name="help" value="Solution" class="res reset">Подсмотрел</button>
+  </div>
+</form>
+<p><a href="/">← К очереди</a></p>
+<script>
+(function () {
+  var num = document.getElementById('number');
+  var fields = ['title', 'difficulty', 'pattern'].map(function (id) { return document.getElementById(id); });
+  var hint = document.getElementById('hint');
+  var locked = false, seq = 0;
+  function lock(on) {
+    fields.forEach(function (el) { el.disabled = on; });
+    hint.textContent = on ? 'Задача уже есть — запишется новая попытка.' : '';
+    locked = on;
+  }
+  function unlock() {
+    if (locked) fields.forEach(function (el) { el.value = ''; });
+    lock(false);
+  }
+  function lookup() {
+    var n = parseInt(num.value, 10), my = ++seq;
+    if (!(n >= 1)) { unlock(); return; }
+    fetch('/api/problems/' + n, { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (p) {
+        if (my !== seq) return;
+        if (!p) { unlock(); return; }
+        fields[0].value = p.title;
+        fields[1].value = p.difficulty;
+        fields[2].value = String(p.pattern_id);
+        lock(true);
+      })
+      .catch(function () {});
+  }
+  num.addEventListener('input', lookup);
+  if (num.value) lookup();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,387 @@
+//! Очередь экрана «Сегодня» (SPEC §6). Чистая функция: без БД и HTTP.
+
+use time::Date;
+
+use crate::domain::schedule::{Difficulty, Grade, Status, status};
+use crate::repo::{AppSettings, ProblemState};
+
+/// Задача в очереди повторов или в блоке «Скоро».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueItem {
+    pub number: i32,
+    pub title: String,
+    pub difficulty: Difficulty,
+    pub pattern: String,
+    /// Оценки всех попыток по порядку.
+    pub grades: Vec<Grade>,
+    /// `due - today`: < 0 — просрочено.
+    pub days_left: i64,
+}
+
+impl QueueItem {
+    pub fn letter(&self) -> &'static str {
+        difficulty_letter(self.difficulty)
+    }
+
+    pub fn bars(&self) -> Vec<&'static str> {
+        self.grades.iter().map(|g| grade_css(*g)).collect()
+    }
+
+    pub fn due_label(&self) -> String {
+        match self.days_left {
+            d if d < 0 => format!("просрочено {} дн", -d),
+            0 => "сегодня".to_owned(),
+            d => format!("через {d} дн"),
+        }
+    }
+}
+
+/// Попытка, сделанная сегодня.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoneItem {
+    pub attempt_id: i64,
+    pub number: i32,
+    pub title: String,
+    pub grade: Grade,
+    pub interval: i32,
+}
+
+impl DoneItem {
+    pub fn grade_name(&self) -> &'static str {
+        grade_name(self.grade)
+    }
+
+    pub fn css(&self) -> &'static str {
+        grade_css(self.grade)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counters {
+    pub overdue: usize,
+    pub today: usize,
+    pub new_today: usize,
+    pub new_per_day: i32,
+    pub total: usize,
+    pub goal_total: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodayView {
+    /// К повтору сегодня (не больше `max_repeats_per_day`).
+    pub due: Vec<QueueItem>,
+    /// Не поместились в лимит: «переносится на завтра».
+    pub deferred: Vec<QueueItem>,
+    pub soon: Vec<QueueItem>,
+    pub done: Vec<DoneItem>,
+    pub counters: Counters,
+}
+
+pub fn difficulty_letter(d: Difficulty) -> &'static str {
+    match d {
+        Difficulty::Easy => "E",
+        Difficulty::Medium => "M",
+        Difficulty::Hard => "H",
+    }
+}
+
+pub fn grade_name(g: Grade) -> &'static str {
+    match g {
+        Grade::Clean => "Clean",
+        Grade::Slow => "Slow",
+        Grade::Reset => "Reset",
+    }
+}
+
+pub fn grade_css(g: Grade) -> &'static str {
+    match g {
+        Grade::Clean => "clean",
+        Grade::Slow => "slow",
+        Grade::Reset => "reset",
+    }
+}
+
+pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings) -> TodayView {
+    let mut queue = Vec::new();
+    let mut soon = Vec::new();
+    let mut done = Vec::new();
+    let mut overdue = 0;
+    let mut due_today = 0;
+    let mut new_today = 0;
+
+    for p in states {
+        if p.attempts.first().is_some_and(|a| a.solved_on == today) {
+            new_today += 1;
+        }
+        let mut solved_today = false;
+        for (a, step) in p.attempts.iter().zip(&p.steps) {
+            if a.solved_on == today {
+                solved_today = true;
+                done.push(DoneItem {
+                    attempt_id: a.id,
+                    number: p.number,
+                    title: p.title.clone(),
+                    grade: step.grade,
+                    interval: step.interval,
+                });
+            }
+        }
+        // Решённая сегодня задача живёт только в «Сделано сегодня».
+        if solved_today {
+            continue;
+        }
+        let item = || QueueItem {
+            number: p.number,
+            title: p.title.clone(),
+            difficulty: p.difficulty,
+            pattern: p.pattern.clone(),
+            grades: p.steps.iter().map(|s| s.grade).collect(),
+            days_left: (p.due - today).whole_days(),
+        };
+        match status(p.due, today, settings.soon_days) {
+            Status::Overdue => {
+                overdue += 1;
+                queue.push(item());
+            }
+            Status::Today => {
+                due_today += 1;
+                queue.push(item());
+            }
+            Status::Soon => soon.push(item()),
+            Status::Scheduled => {}
+        }
+    }
+
+    queue.sort_by_key(|i| (i.days_left, i.number));
+    soon.sort_by_key(|i| (i.days_left, i.number));
+    // Последняя записанная — сверху.
+    done.sort_by_key(|d| std::cmp::Reverse(d.attempt_id));
+
+    let limit = usize::try_from(settings.max_repeats_per_day).unwrap_or(0);
+    let deferred = queue.split_off(limit.min(queue.len()));
+
+    TodayView {
+        due: queue,
+        deferred,
+        soon,
+        done,
+        counters: Counters {
+            overdue,
+            today: due_today,
+            new_today,
+            new_per_day: settings.new_per_day,
+            total: states.len(),
+            goal_total: settings.goal_total,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::schedule::{Help, ScheduleSettings, Step};
+    use crate::repo::AttemptRow;
+    use time::Duration;
+    use time::macros::date;
+
+    const TODAY: Date = date!(2026 - 12 - 06);
+
+    fn settings() -> AppSettings {
+        AppSettings {
+            schedule: ScheduleSettings::default(),
+            max_repeats_per_day: 8,
+            new_per_day: 2,
+            soon_days: 2,
+            goal_total: 250,
+            timezone: "UTC".into(),
+        }
+    }
+
+    /// Задача с попытками в указанные дни (все Clean) и датой повтора `due`.
+    fn problem(number: i32, solved: &[Date], due: Date) -> ProblemState {
+        problem_graded(number, solved, due, Grade::Clean)
+    }
+
+    fn problem_graded(number: i32, solved: &[Date], due: Date, grade: Grade) -> ProblemState {
+        ProblemState {
+            number,
+            title: format!("P{number}"),
+            difficulty: Difficulty::Medium,
+            pattern: "Two pointers".into(),
+            attempts: solved
+                .iter()
+                .enumerate()
+                .map(|(i, d)| AttemptRow {
+                    id: i64::from(number) * 100 + i as i64,
+                    solved_on: *d,
+                    minutes: 10,
+                    help: Help::None,
+                    note: None,
+                })
+                .collect(),
+            steps: solved
+                .iter()
+                .map(|_| Step {
+                    grade,
+                    prev: 0,
+                    interval: 3,
+                    due,
+                })
+                .collect(),
+            due,
+        }
+    }
+
+    fn due_in(days: i64) -> Date {
+        TODAY + Duration::days(days)
+    }
+
+    fn old(number: i32, days_left: i64) -> ProblemState {
+        problem(number, &[date!(2026 - 01 - 01)], due_in(days_left))
+    }
+
+    fn numbers(items: &[QueueItem]) -> Vec<i32> {
+        items.iter().map(|i| i.number).collect()
+    }
+
+    #[test]
+    fn sorted_by_days_left_then_number() {
+        let states = [old(5, -2), old(9, -14), old(3, 0), old(1, -2), old(7, 0)];
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(numbers(&v.due), [9, 1, 5, 3, 7]);
+        assert_eq!(v.due[0].days_left, -14);
+        assert_eq!(v.due[0].due_label(), "просрочено 14 дн");
+        assert_eq!(v.due[3].due_label(), "сегодня");
+    }
+
+    #[test]
+    fn limit_splits_into_deferred() {
+        let mut s = settings();
+        s.max_repeats_per_day = 3;
+        let states: Vec<_> = (1..=5).map(|n| old(n, -i64::from(n))).collect();
+        let v = build_today(&states, TODAY, &s);
+        // Самые просроченные (5, 4, 3) — сегодня, остальные переносятся.
+        assert_eq!(numbers(&v.due), [5, 4, 3]);
+        assert_eq!(numbers(&v.deferred), [2, 1]);
+        // Счётчики считают всё, а не только видимое.
+        assert_eq!(v.counters.overdue, 5);
+    }
+
+    #[test]
+    fn limit_zero_defers_everything() {
+        let mut s = settings();
+        s.max_repeats_per_day = 0;
+        let v = build_today(&[old(1, 0)], TODAY, &s);
+        assert!(v.due.is_empty());
+        assert_eq!(numbers(&v.deferred), [1]);
+    }
+
+    #[test]
+    fn status_boundaries() {
+        // soon_days = 2: -1 overdue, 0 today, 1..=2 soon, 3 — нигде.
+        let states = [old(1, -1), old(2, 0), old(3, 1), old(4, 2), old(5, 3)];
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(numbers(&v.due), [1, 2]);
+        assert_eq!(numbers(&v.soon), [3, 4]);
+        assert!(v.deferred.is_empty());
+        assert_eq!(v.counters.overdue, 1);
+        assert_eq!(v.counters.today, 1);
+    }
+
+    #[test]
+    fn soon_sorted_by_due_date() {
+        let states = [old(1, 2), old(2, 1), old(3, 2), old(4, 1)];
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(numbers(&v.soon), [2, 4, 1, 3]);
+        assert_eq!(v.soon[0].due_label(), "через 1 дн");
+    }
+
+    #[test]
+    fn done_today_listed_with_grade_and_interval() {
+        // Решена сегодня, Reset с интервалом 2 → due через 2 дня.
+        let p = problem_graded(7, &[date!(2026 - 11 - 01), TODAY], due_in(2), Grade::Reset);
+        let v = build_today(&[p], TODAY, &settings());
+        assert_eq!(v.done.len(), 1);
+        assert_eq!(v.done[0].number, 7);
+        assert_eq!(v.done[0].attempt_id, 701);
+        assert_eq!(v.done[0].grade, Grade::Reset);
+        assert_eq!(v.done[0].interval, 3);
+        assert!(v.due.is_empty());
+    }
+
+    #[test]
+    fn done_today_is_not_in_soon() {
+        // Reset сегодня с интервалом 2: due = сегодня+2 попал бы в «Скоро».
+        let p = problem_graded(7, &[date!(2026 - 11 - 01), TODAY], due_in(2), Grade::Reset);
+        let v = build_today(&[p], TODAY, &settings());
+        assert!(v.soon.is_empty());
+        assert_eq!(v.done.len(), 1);
+    }
+
+    #[test]
+    fn done_today_is_not_in_due_queue() {
+        // Даже если due всё ещё не в будущем (нулевой интервал), задача не дублируется.
+        let p = problem(7, &[date!(2026 - 11 - 01), TODAY], TODAY);
+        let v = build_today(&[p], TODAY, &settings());
+        assert!(v.due.is_empty() && v.deferred.is_empty());
+        assert_eq!(v.counters.today, 0);
+        assert_eq!(v.done.len(), 1);
+    }
+
+    #[test]
+    fn done_sorted_latest_first() {
+        let states = [
+            problem(1, &[date!(2026 - 11 - 01), TODAY], due_in(5)),
+            problem(2, &[TODAY], due_in(3)),
+        ];
+        let v = build_today(&states, TODAY, &settings());
+        let ids: Vec<_> = v.done.iter().map(|d| d.attempt_id).collect();
+        assert_eq!(ids, [200, 101]);
+    }
+
+    #[test]
+    fn new_today_counts_only_first_attempts() {
+        let states = [
+            // Первая попытка сегодня — новая.
+            problem(1, &[TODAY], due_in(3)),
+            // Вторая попытка сегодня — не новая.
+            problem(2, &[date!(2026 - 11 - 20), TODAY], due_in(7)),
+            // Новая вчера.
+            problem(3, &[date!(2026 - 12 - 05)], due_in(2)),
+            // Две попытки сегодня: новой считается один раз.
+            problem(4, &[TODAY, TODAY], due_in(4)),
+        ];
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(v.counters.new_today, 2);
+        assert_eq!(v.counters.new_per_day, 2);
+        assert_eq!(v.counters.total, 4);
+        assert_eq!(v.counters.goal_total, 250);
+    }
+
+    #[test]
+    fn grades_become_bars() {
+        let mut p = old(1, -1);
+        p.steps = vec![
+            Step {
+                grade: Grade::Reset,
+                prev: 0,
+                interval: 2,
+                due: due_in(-1),
+            },
+            Step {
+                grade: Grade::Clean,
+                prev: 2,
+                interval: 7,
+                due: due_in(-1),
+            },
+            Step {
+                grade: Grade::Slow,
+                prev: 7,
+                interval: 10,
+                due: due_in(-1),
+            },
+        ];
+        let v = build_today(&[p], TODAY, &settings());
+        assert_eq!(v.due[0].bars(), ["reset", "clean", "slow"]);
+    }
+}

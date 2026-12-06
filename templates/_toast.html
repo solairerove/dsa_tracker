@@ -1,0 +1,12 @@
+<div id="toast"{% if q.oob %} hx-swap-oob="true"{% endif %}>
+{% if let Some(t) = q.toast %}
+  <div class="toast{% if t.error %} toast-error{% endif %}" role="status">
+    <span>{{ t.text }}</span>
+    {% if let Some(id) = t.undo_id %}
+    <form method="post" action="/attempts/{{ id }}/delete" hx-post="/attempts/{{ id }}/delete" hx-target="#queue" hx-swap="outerHTML">
+      <button type="submit" class="undo">Отменить</button>
+    </form>
+    {% endif %}
+  </div>
+{% endif %}
+</div>

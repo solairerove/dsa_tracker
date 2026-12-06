@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO problems (number, title, difficulty, pattern_id) VALUES ($1, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        {
+          "Custom": {
+            "name": "difficulty",
+            "kind": {
+              "Enum": [
+                "Easy",
+                "Medium",
+                "Hard"
+              ]
+            }
+          }
+        },
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ccbdf79357f5f46da4b81e1f18763a4d072dbde183d1f65312ddfbbfed079a2"
+}

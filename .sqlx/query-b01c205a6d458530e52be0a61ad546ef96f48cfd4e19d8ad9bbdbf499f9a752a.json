@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO attempts (problem, solved_on, minutes, help, note)\n           VALUES ($1, $2, $3, $4, $5) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Date",
+        "Int4",
+        {
+          "Custom": {
+            "name": "help_kind",
+            "kind": {
+              "Enum": [
+                "None",
+                "Notes",
+                "Solution"
+              ]
+            }
+          }
+        },
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b01c205a6d458530e52be0a61ad546ef96f48cfd4e19d8ad9bbdbf499f9a752a"
+}

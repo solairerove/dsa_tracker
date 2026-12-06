@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM attempts WHERE id = $1 RETURNING problem",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "problem",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "problem"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "faf7e525826fdf2b5094bf29afdc5c03a6a8773b664498b7069e3e6ea6617be1"
+}
