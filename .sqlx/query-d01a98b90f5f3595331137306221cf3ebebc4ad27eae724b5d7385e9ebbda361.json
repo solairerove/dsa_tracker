@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO attempts (problem, solved_on, minutes, help, note)\n             VALUES ($1, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Date",
+        "Int4",
+        {
+          "Custom": {
+            "name": "help_kind",
+            "kind": {
+              "Enum": [
+                "None",
+                "Notes",
+                "Solution"
+              ]
+            }
+          }
+        },
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d01a98b90f5f3595331137306221cf3ebebc4ad27eae724b5d7385e9ebbda361"
+}

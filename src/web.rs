@@ -1,20 +1,22 @@
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::FromRef;
+use axum::Form;
+use axum::extract::{DefaultBodyLimit, FromRef, Multipart, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
 use axum_extra::extract::cookie::Key;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use sqlx::PgPool;
 
 use crate::auth::{self, LoginLimiter};
+use dsa_tracker::import::{self, ImportError, ImportPlan};
 
 #[derive(Clone)]
 pub struct AppState {
-    // На этапе 0 из хендлеров не читается: пул нужен для экранов этапа 1.
-    #[allow(dead_code)]
     pub pool: PgPool,
     pub key: Key,
     pub password: Arc<str>,
@@ -54,6 +56,14 @@ pub fn router(state: AppState) -> Router {
         .route("/history", get(history))
         .route("/problems", get(problems))
         .route("/settings", get(settings))
+        .route(
+            "/import/preview",
+            post(import_preview).layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
+        )
+        .route(
+            "/import",
+            post(import_apply).layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
+        )
         .route("/logout", post(auth::logout))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -127,11 +137,119 @@ async fn problems() -> Response {
     })
 }
 
+const IMPORT_LIMIT: usize = 5 * 1024 * 1024;
+
+#[derive(Template)]
+#[template(path = "settings.html")]
+struct SettingsPage {
+    active: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "import_preview.html")]
+struct ImportPreviewPage {
+    active: &'static str,
+    errors: Vec<String>,
+    plan: Option<ImportPlan>,
+    csv_b64: String,
+}
+
+#[derive(Template)]
+#[template(path = "import_result.html")]
+struct ImportResultPage {
+    active: &'static str,
+    errors: Vec<String>,
+    plan: Option<ImportPlan>,
+}
+
 async fn settings() -> Response {
-    render(StubPage {
-        active: "settings",
-        title: "Настройки",
-    })
+    render(SettingsPage { active: "settings" })
+}
+
+fn error_lines(errors: Vec<ImportError>) -> Vec<String> {
+    errors.iter().map(ToString::to_string).collect()
+}
+
+fn server_error(e: impl std::fmt::Display) -> Response {
+    tracing::error!("import: {e}");
+    (StatusCode::INTERNAL_SERVER_ERROR, "Ошибка сервера").into_response()
+}
+
+async fn import_preview(State(state): State<AppState>, mut form: Multipart) -> Response {
+    let mut bytes = None;
+    loop {
+        match form.next_field().await {
+            Ok(Some(field)) if field.name() == Some("file") => match field.bytes().await {
+                Ok(b) => bytes = Some(b),
+                Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+            },
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
+    }
+    let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
+        return render(ImportPreviewPage {
+            active: "settings",
+            errors: vec!["файл не выбран".into()],
+            plan: None,
+            csv_b64: String::new(),
+        });
+    };
+    let rows = match import::parse_csv(&bytes) {
+        Ok(rows) => rows,
+        Err(errors) => {
+            return render(ImportPreviewPage {
+                active: "settings",
+                errors: error_lines(errors),
+                plan: None,
+                csv_b64: String::new(),
+            });
+        }
+    };
+    match import::plan_import(&state.pool, &rows).await {
+        Ok(plan) => render(ImportPreviewPage {
+            active: "settings",
+            errors: vec![],
+            plan: Some(plan),
+            // base64: браузер нормализует переводы строк в значениях полей до CRLF.
+            csv_b64: B64.encode(&bytes),
+        }),
+        Err(e) => server_error(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ImportForm {
+    csv: String,
+}
+
+async fn import_apply(State(state): State<AppState>, Form(form): Form<ImportForm>) -> Response {
+    let rows = match B64.decode(form.csv.trim()) {
+        Ok(bytes) => import::parse_csv(&bytes),
+        Err(_) => Err(vec![ImportError {
+            line: 0,
+            message: "повреждённые данные формы, загрузите файл заново".into(),
+        }]),
+    };
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(errors) => {
+            return render(ImportResultPage {
+                active: "settings",
+                errors: error_lines(errors),
+                plan: None,
+            });
+        }
+    };
+    match import::apply_import(&state.pool, &rows).await {
+        Ok(plan) => render(ImportResultPage {
+            active: "settings",
+            errors: vec![],
+            plan: Some(plan),
+        }),
+        Err(e) => server_error(e),
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +303,18 @@ mod tests {
         for path in ["/", "/history", "/problems", "/settings"] {
             let resp = app()
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_eq!(resp.headers()[header::LOCATION], "/login");
+        }
+    }
+
+    #[tokio::test]
+    async fn import_requires_login() {
+        for path in ["/import/preview", "/import"] {
+            let resp = app()
+                .oneshot(Request::post(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{path}");

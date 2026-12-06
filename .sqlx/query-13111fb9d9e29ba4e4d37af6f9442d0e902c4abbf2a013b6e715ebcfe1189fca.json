@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT problem, solved_on, minutes, help AS \"help: DbHelp\" FROM attempts",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "problem",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "problem"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "solved_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "solved_on"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "help: DbHelp",
+        "type_info": {
+          "Custom": {
+            "name": "help_kind",
+            "kind": {
+              "Enum": [
+                "None",
+                "Notes",
+                "Solution"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "help"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "13111fb9d9e29ba4e4d37af6f9442d0e902c4abbf2a013b6e715ebcfe1189fca"
+}

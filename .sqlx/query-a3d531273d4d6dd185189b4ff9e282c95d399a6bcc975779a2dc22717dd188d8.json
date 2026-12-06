@@ -1,0 +1,167 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,\n                  max_interval,\n                  clean_multiplier::float8 AS \"clean_multiplier!\",\n                  slow_multiplier::float8  AS \"slow_multiplier!\",\n                  notes_divider::float8    AS \"notes_divider!\",\n                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone\n           FROM settings WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "limit_easy",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "limit_easy"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "limit_medium",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "limit_medium"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "limit_hard",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "limit_hard"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "min_interval",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "min_interval"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "reset_interval",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "reset_interval"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "max_interval",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "max_interval"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "clean_multiplier!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "slow_multiplier!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "notes_divider!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "max_repeats_per_day",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "max_repeats_per_day"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "new_per_day",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "new_per_day"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "soon_days",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "soon_days"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "goal_total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "goal_total"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "timezone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "timezone"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a3d531273d4d6dd185189b4ff9e282c95d399a6bcc975779a2dc22717dd188d8"
+}

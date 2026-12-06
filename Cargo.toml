@@ -7,7 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 askama = "0.16.1"
 csv = "1"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 axum-extra = { version = "0.12.6", features = ["cookie-signed", "cookie-key-expansion"] }
 jiff = { version = "1.1.0", features = ["tzdb-bundle-always"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -17,6 +17,7 @@ time = { version = "0.3.55", features = ["parsing", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+base64 = "0.23.1"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

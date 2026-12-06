@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Импорт · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Импорт: превью</h1>
+{% if !errors.is_empty() %}
+<section class="card">
+  <p class="error">Файл не импортирован, исправьте ошибки:</p>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if let Some(plan) = plan %}
+<section class="card">
+  <ul>
+    <li>Будет добавлено попыток: <b>{{ plan.new_attempts }}</b></li>
+    <li>Новых задач: <b>{{ plan.new_problems }}</b></li>
+    <li>Дублей пропущено: <b>{{ plan.duplicates }}</b></li>
+  </ul>
+  {% if !plan.new_patterns.is_empty() %}
+  <p>Новые паттерны (в конец списка):</p>
+  <ul>{% for p in plan.new_patterns %}<li>{{ p }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if plan.new_attempts == 0 && plan.new_patterns.is_empty() %}
+  <p class="empty">Нечего импортировать.</p>
+  {% else %}
+  <form method="post" action="/import">
+    <input type="hidden" name="csv" value="{{ csv_b64 }}">
+    <button type="submit">Импортировать</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+<p><a href="/settings">← К настройкам</a></p>
+{% endblock %}

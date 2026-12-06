@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Импорт · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Импорт</h1>
+{% if !errors.is_empty() %}
+<section class="card">
+  <p class="error">Ничего не записано:</p>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if let Some(plan) = plan %}
+<section class="card">
+  <p>Готово.</p>
+  <ul>
+    <li>Добавлено попыток: <b>{{ plan.new_attempts }}</b></li>
+    <li>Новых задач: <b>{{ plan.new_problems }}</b></li>
+    <li>Дублей пропущено: <b>{{ plan.duplicates }}</b></li>
+    {% if !plan.new_patterns.is_empty() %}<li>Новых паттернов: <b>{{ plan.new_patterns.len() }}</b></li>{% endif %}
+  </ul>
+</section>
+{% endif %}
+<p><a href="/settings">← К настройкам</a></p>
+{% endblock %}

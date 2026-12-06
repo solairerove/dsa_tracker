@@ -118,3 +118,14 @@ input {
 .login h1 { text-align: center; }
 .login label { font-size: .9rem; color: var(--muted); }
 .error { color: var(--danger); margin: 0; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+.card h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.card form { display: grid; gap: .75rem; }
+.error { color: var(--danger); font-weight: 600; }
