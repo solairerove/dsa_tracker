@@ -7,7 +7,10 @@
     всего задач <b>{{ q.view.counters.total }}</b> из {{ q.view.counters.goal_total }}
   </p>
 
-  {% if q.view.due.is_empty() && q.view.deferred.is_empty() %}
+  {% if q.view.limit_reached() %}
+  <p class="empty">Лимит повторов на сегодня выполнен 🎉<br>
+    Задачи из «Переносится на завтра» можно решать и сверх лимита.</p>
+  {% elif q.view.due.is_empty() %}
   <p class="empty">На сегодня повторов нет.</p>
   {% endif %}
 

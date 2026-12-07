@@ -2166,6 +2166,32 @@ mod tests {
         );
     }
 
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn empty_queue_tells_limit_from_nothing_to_repeat(pool: PgPool) {
+        const LIMIT: &str = "Лимит повторов на сегодня выполнен 🎉";
+        const NOTHING: &str = "На сегодня повторов нет";
+        seed(&pool, "UTC").await;
+        sqlx::query("UPDATE settings SET max_repeats_per_day = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        seed_tasks(&pool, 2).await;
+        let c = Client::new(pool, NOON).await;
+        let solve = |n: i32| format!("problem={n}&minutes=5&help=None");
+
+        let html = body(c.post("/attempts", &solve(1), true).await).await;
+        assert!(html.contains(LIMIT), "{html}");
+        assert!(html.contains("сверх лимита"), "{html}");
+        assert!(html.contains("Переносится на завтра (1)"), "{html}");
+        assert!(!html.contains(NOTHING), "{html}");
+
+        // Решили и перенесённую: повторять больше нечего.
+        let html = body(c.post("/attempts", &solve(2), true).await).await;
+        assert!(html.contains(NOTHING), "{html}");
+        assert!(!html.contains(LIMIT), "{html}");
+    }
+
     async fn add_attempt(pool: &PgPool, date: &str, minutes: i32, help: &str) -> i64 {
         sqlx::query_scalar(
             "INSERT INTO attempts (problem, solved_on, minutes, help)

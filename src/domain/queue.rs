@@ -98,6 +98,13 @@ pub struct TodayView {
     pub counters: Counters,
 }
 
+impl TodayView {
+    /// Повторять есть что, но дневной лимит уже выбран.
+    pub fn limit_reached(&self) -> bool {
+        self.due.is_empty() && !self.deferred.is_empty()
+    }
+}
+
 pub fn difficulty_letter(d: Difficulty) -> &'static str {
     match d {
         Difficulty::Easy => "E",
@@ -366,7 +373,18 @@ mod tests {
             let v = build_today(&day(done, 4), TODAY, &settings());
             assert!(v.due.is_empty(), "сделано {done}");
             assert_eq!(v.deferred.len(), 4);
+            assert!(v.limit_reached());
         }
+    }
+
+    #[test]
+    fn empty_queue_is_not_a_reached_limit() {
+        // Повторять нечего — и без повторов, и когда лимит выбран ровно под ноль.
+        for done in [0, 8] {
+            let v = build_today(&day(done, 0), TODAY, &settings());
+            assert!(v.due.is_empty() && !v.limit_reached(), "сделано {done}");
+        }
+        assert!(!build_today(&day(3, 10), TODAY, &settings()).limit_reached());
     }
 
     #[test]
