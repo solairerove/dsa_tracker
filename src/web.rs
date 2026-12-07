@@ -2096,6 +2096,9 @@ mod tests {
         seed(&pool, "UTC").await;
         seed_overdue(&pool).await;
         let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/settings").await).await;
+        assert!(html.contains("href=\"/export.csv\""), "{html}");
+        assert!(html.contains("href=\"/export.json\""), "{html}");
         let resp = c.get("/export.csv").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
