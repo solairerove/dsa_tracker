@@ -168,6 +168,8 @@ pub struct AttemptRow {
 pub struct ProblemState {
     pub number: i32,
     pub title: String,
+    /// Заданный вручную; `None` — вычисляется из названия.
+    pub slug: Option<String>,
     pub difficulty: Difficulty,
     pub pattern: String,
     /// По (solved_on, id).
@@ -184,7 +186,7 @@ pub async fn load_problem_states(
     settings: &ScheduleSettings,
 ) -> sqlx::Result<Vec<ProblemState>> {
     let problems = sqlx::query!(
-        r#"SELECT p.number, p.title, p.difficulty AS "difficulty: DbDifficulty",
+        r#"SELECT p.number, p.title, p.slug, p.difficulty AS "difficulty: DbDifficulty",
                   pt.name AS pattern
            FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
            ORDER BY p.number"#
@@ -227,6 +229,7 @@ pub async fn load_problem_states(
             Some(ProblemState {
                 number: p.number,
                 title: p.title,
+                slug: p.slug,
                 difficulty,
                 pattern: p.pattern,
                 attempts,

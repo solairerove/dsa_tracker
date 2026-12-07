@@ -703,6 +703,7 @@ struct HistRow {
     date: String,
     number: i32,
     title: String,
+    url: Option<String>,
     letter: &'static str,
     pattern: String,
     minutes: i32,
@@ -729,6 +730,7 @@ impl HistRow {
             date,
             number: e.number,
             title: e.title.clone(),
+            url: e.url.clone(),
             letter: match e.difficulty {
                 Difficulty::Easy => "E",
                 Difficulty::Medium => "M",
@@ -1615,6 +1617,7 @@ mod tests {
             prev: 0,
             interval: 3,
             due: time::macros::date!(2026 - 08 - 06),
+            url: None,
         };
         let r = HistRow::new(&e, true, "page=2");
         assert!(r.confirm.contains("задача тоже удалится"), "{}", r.confirm);
@@ -2035,6 +2038,134 @@ mod tests {
         assert!(html.find("Task 9<").unwrap() > deferred);
         assert!(html.find("Task 8<").unwrap() < deferred);
     }
+
+    /// `n` задач Easy «Task i», все просрочены на 2026-12-06.
+    async fn seed_tasks(pool: &PgPool, n: i32) {
+        let pattern = first_pattern(pool).await;
+        for i in 1..=n {
+            sqlx::query(
+                "INSERT INTO problems (number, title, difficulty, pattern_id)
+                 VALUES ($1, 'Task ' || $1, 'Easy', $2)",
+            )
+            .bind(i)
+            .bind(pattern)
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO attempts (problem, solved_on, minutes, help)
+                 VALUES ($1, '2026-11-01', 5, 'None')",
+            )
+            .bind(i)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// Кусок страницы от `marker` до конца строки списка.
+    fn row_from<'a>(html: &'a str, marker: &str) -> &'a str {
+        let rest = &html[html
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker}: {html}"))..];
+        &rest[..rest.find("</li>").unwrap()]
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn leetcode_link_in_queue_done_and_history(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let link =
+            "href=\"https://leetcode.com/problems/two-sum/\" target=\"_blank\" rel=\"noopener\"";
+
+        let html = body(c.get("/").await).await;
+        let row = row_from(&html, "<li class=\"row\">");
+        assert!(row.contains(link), "{row}");
+        assert!(row.contains("href=\"/problems/1\">Two Sum</a>"), "{row}");
+        let html = body(c.get("/history").await).await;
+        assert!(
+            row_from(&html, "<li class=\"row\">").contains(link),
+            "{html}"
+        );
+
+        // Ручной slug из БД важнее названия.
+        sqlx::query("UPDATE problems SET slug = 'my-slug'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for path in ["/", "/history", "/problems/1"] {
+            let html = body(c.get(path).await).await;
+            assert!(
+                html.contains("leetcode.com/problems/my-slug/"),
+                "{path}: {html}"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn done_today_row_has_pattern_bars_and_link(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let pattern: String =
+            sqlx::query_scalar("SELECT name FROM patterns ORDER BY sort_order LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let c = Client::new(pool, NOON).await;
+        let html = body(
+            c.post("/attempts", "problem=1&minutes=5&help=Solution", true)
+                .await,
+        )
+        .await;
+        let row = row_from(&html, "<li class=\"row done\">");
+        assert!(row.contains("#1</span>"), "{row}");
+        assert!(row.contains("leetcode.com/problems/two-sum/"), "{row}");
+        assert!(row.contains("<span class=\"diff\">M</span>"), "{row}");
+        assert!(
+            row.contains(&format!(
+                "<span class=\"pat\">{}</span>",
+                pattern.replace('&', "&#38;")
+            )),
+            "{row}"
+        );
+        // Прошлая попытка и сегодняшняя.
+        assert!(
+            row.contains("<i class=\"bar clean\"></i><i class=\"bar reset\"></i>"),
+            "{row}"
+        );
+        assert!(row.contains("повтор через 2 дн"), "{row}");
+        assert!(row.contains("Отменить"), "{row}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn done_repeats_shrink_the_queue(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_tasks(&pool, 10).await;
+        let c = Client::new(pool, NOON).await;
+        for n in 1..=3 {
+            c.post(
+                "/attempts",
+                &format!("problem={n}&minutes=5&help=None"),
+                false,
+            )
+            .await;
+        }
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("повторов <b>3/8</b>"), "{html}");
+        let queue = &html[..html
+            .find("Переносится на завтра (2)")
+            .expect("2 в переносе")];
+        assert_eq!(
+            queue.matches("<form class=\"attempt\"").count(),
+            5,
+            "{html}"
+        );
+    }
+
     async fn add_attempt(pool: &PgPool, date: &str, minutes: i32, help: &str) -> i64 {
         sqlx::query_scalar(
             "INSERT INTO attempts (problem, solved_on, minutes, help)

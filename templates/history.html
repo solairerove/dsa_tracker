@@ -52,6 +52,7 @@
     <div class="head">
       <span class="num">#{{ r.number }}</span>
       <a class="title" href="/problems/{{ r.number }}">{{ r.title }}</a>
+      {% if let Some(u) = &r.url %}<a class="lc" href="{{ u }}" target="_blank" rel="noopener">LC ↗&#xFE0E;</a>{% endif %}
       <span class="diff">{{ r.letter }}</span>
       <span class="pat">{{ r.pattern }}</span>
     </div>

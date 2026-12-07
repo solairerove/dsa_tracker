@@ -51,7 +51,7 @@ python3 -m venv tools/.venv                               # один раз
 tools/.venv/bin/pip install -r tools/requirements.txt
 tools/.venv/bin/playwright install webkit chromium
 # в другом терминале должно работать приложение (cargo run)
-tools/.venv/bin/python tools/screenshots.py               # --problem 560, --base http://localhost:8080
+tools/.venv/bin/python tools/screenshots.py               # --problem 560, --width 360, --base http://localhost:8080
 ```
 
 С `uv`: `uv venv tools/.venv && uv pip install -p tools/.venv -r tools/requirements.txt`.

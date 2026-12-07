@@ -152,6 +152,7 @@ input {
   border: 1px solid var(--border); border-radius: .3rem; padding: 0 .3rem;
 }
 .row .pat { color: var(--muted); font-size: .9rem; }
+.row .lc { font-size: .8rem; white-space: nowrap; text-decoration: none; padding: .2rem .15rem; }
 .row .meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .75rem; margin-top: .35rem; }
 .row .due { font-size: .9rem; color: var(--muted); }
 .row .due.overdue { color: var(--danger); font-weight: 600; }

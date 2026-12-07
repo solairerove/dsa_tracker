@@ -105,6 +105,7 @@ mod tests {
             prev: 10,
             interval: 3,
             due: date!(2026 - 08 - 06),
+            url: None,
         }
     }
 

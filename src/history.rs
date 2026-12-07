@@ -5,6 +5,7 @@ use std::ops::Range;
 use time::Date;
 
 use crate::domain::schedule::{Difficulty, Grade, Help};
+use crate::problems::leetcode_url;
 use crate::repo::ProblemState;
 
 pub const PAGE_SIZE: usize = 50;
@@ -27,6 +28,8 @@ pub struct HistoryEntry {
     pub prev: i32,
     pub interval: i32,
     pub due: Date,
+    /// Задача на LeetCode.
+    pub url: Option<String>,
 }
 
 /// Все попытки по возрастанию `(solved_on, id)`.
@@ -53,6 +56,7 @@ pub fn flatten(states: &[ProblemState]) -> Vec<HistoryEntry> {
                     prev: s.prev,
                     interval: s.interval,
                     due: s.due,
+                    url: leetcode_url(p.slug.as_deref(), &p.title),
                 })
         })
         .collect();
@@ -165,6 +169,7 @@ mod tests {
             prev: 0,
             interval: 3,
             due: d,
+            url: None,
         }
     }
 

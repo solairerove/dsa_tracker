@@ -13,7 +13,9 @@ use dsa_tracker::domain::queue::{
 };
 use dsa_tracker::domain::schedule::{Status, status};
 use dsa_tracker::export::format_date;
-use dsa_tracker::problems::{ProblemFilter, Sort, build_groups, repeat_label, slugify};
+use dsa_tracker::problems::{
+    ProblemFilter, Sort, build_groups, leetcode_url, repeat_label, slugify,
+};
 use dsa_tracker::repo::{
     self, PatternRow, ProblemEdit, ProblemState, load_problem_states, load_settings,
 };
@@ -180,8 +182,8 @@ struct ProblemPage {
     title: String,
     letter: &'static str,
     pattern: String,
-    /// Пусто, если из названия slug не получается.
-    leetcode_slug: String,
+    /// `None`, если из названия slug не получается.
+    leetcode: Option<String>,
     interval: i32,
     due: String,
     status: String,
@@ -238,7 +240,7 @@ async fn card_page(
         Status::Scheduled => format!("Запланировано, через {days_left} дн"),
     };
     let auto_slug = slugify(&info.title);
-    let leetcode_slug = info.slug.clone().unwrap_or_else(|| auto_slug.clone());
+    let leetcode = leetcode_url(info.slug.as_deref(), &info.title);
     let form = form.unwrap_or_else(|| ProblemForm {
         title: info.title.clone(),
         difficulty: difficulty_name(info.difficulty).to_owned(),
@@ -251,7 +253,7 @@ async fn card_page(
         title: info.title,
         letter: difficulty_letter(info.difficulty),
         pattern: info.pattern,
-        leetcode_slug,
+        leetcode,
         interval: last.interval,
         due: format_date(p.due),
         status,

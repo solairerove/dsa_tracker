@@ -18,6 +18,13 @@ pub fn slugify(title: &str) -> String {
         .join("-")
 }
 
+/// Адрес задачи на LeetCode: slug, заданный вручную, иначе из названия.
+/// `None`, если из названия slug не получается.
+pub fn leetcode_url(slug: Option<&str>, title: &str) -> Option<String> {
+    let slug = slug.map_or_else(|| slugify(title), str::to_owned);
+    (!slug.is_empty()).then(|| format!("https://leetcode.com/problems/{slug}/"))
+}
+
 /// Порядок задач внутри группы.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
@@ -164,6 +171,7 @@ mod tests {
         ProblemState {
             number,
             title: title.into(),
+            slug: None,
             difficulty: Difficulty::Easy,
             pattern: pattern.into(),
             attempts: vec![],
@@ -209,6 +217,20 @@ mod tests {
         assert_eq!(slugify("Pascal’s Triangle II"), "pascals-triangle-ii");
         assert_eq!(slugify("  3Sum -- (Closest)! "), "3sum-closest");
         assert_eq!(slugify("«»"), "");
+    }
+
+    #[test]
+    fn leetcode_url_prefers_manual_slug() {
+        let url = |slug, title| leetcode_url(slug, title);
+        assert_eq!(
+            url(None, "Two Sum").as_deref(),
+            Some("https://leetcode.com/problems/two-sum/")
+        );
+        assert_eq!(
+            url(Some("my-slug"), "Two Sum").as_deref(),
+            Some("https://leetcode.com/problems/my-slug/")
+        );
+        assert_eq!(url(None, "«»"), None);
     }
 
     #[test]

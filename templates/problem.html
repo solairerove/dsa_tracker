@@ -4,8 +4,8 @@
 <h1 class="problem-title">#{{ number }} {{ title }}</h1>
 <p class="summary">
   <span class="diff-badge">{{ letter }}</span> {{ pattern }}
-  {% if !leetcode_slug.is_empty() %}
-  · <a href="https://leetcode.com/problems/{{ leetcode_slug }}/" target="_blank" rel="noopener">Открыть на LeetCode ↗</a>
+  {% if let Some(u) = &leetcode %}
+  · <a href="{{ u }}" target="_blank" rel="noopener">Открыть на LeetCode ↗</a>
   {% endif %}
 </p>
 <dl class="card facts">

@@ -83,6 +83,12 @@ def open_last_note(page) -> list[str]:
     }""")
 
 
+def open_blocks(page) -> None:
+    """Раскрывает «Переносится на завтра», «Скоро» и «Сделано сегодня»."""
+    for summary in page.locator("details.block > summary").all():
+        summary.click()
+
+
 def first_problem(page, base: str) -> str | None:
     page.goto(f"{base}/problems")
     links = page.locator('a[href^="/problems/"]')
@@ -94,6 +100,7 @@ def shoot(engine: str, context, base: str, problem: str | None) -> list[str]:
     problem = problem or first_problem(page, base)
     pages = [
         ("today", "/", None),
+        ("today-blocks", "/", open_blocks),
         ("today-note", "/", open_note),
         ("today-bottom", "/", open_last_note),
         ("attempt-new", "/attempts/new", None),
@@ -129,6 +136,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://localhost:8080")
     parser.add_argument("--problem", help="номер задачи для карточки (по умолчанию первая в списке)")
+    parser.add_argument("--width", type=int, help="ширина экрана для обоих движков, px")
     args = parser.parse_args()
     password = app_password()
     OUT.mkdir(exist_ok=True)
@@ -145,6 +153,9 @@ def main() -> None:
             }),
         ]
         for engine, browser_type, options in targets:
+            if args.width:
+                viewport = {"width": args.width, "height": options["viewport"]["height"]}
+                options = {**options, "viewport": viewport}
             browser = browser_type.launch()
             context = browser.new_context(**options)
             log_in(context, args.base, password)

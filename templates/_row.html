@@ -1,10 +1,5 @@
 <li class="row">
-  <div class="head">
-    <span class="num">#{{ item.number }}</span>
-    <a class="title" href="/problems/{{ item.number }}">{{ item.title }}</a>
-    <span class="diff">{{ item.letter() }}</span>
-    <span class="pat">{{ item.pattern }}</span>
-  </div>
+  {% include "_head.html" %}
   <div class="meta">
     <span class="bars">{% for b in item.bars() %}<i class="bar {{ b }}"></i>{% endfor %}</span>
     <span class="due{% if item.days_left < 0 %} overdue{% endif %}">{{ item.due_label() }}</span>

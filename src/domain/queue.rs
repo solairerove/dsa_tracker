@@ -3,6 +3,7 @@
 use time::Date;
 
 use crate::domain::schedule::{Difficulty, Grade, Status, status};
+use crate::problems::leetcode_url;
 use crate::repo::{AppSettings, AttemptRow, ProblemState};
 
 /// Задача в очереди повторов или в блоке «Скоро».
@@ -18,6 +19,8 @@ pub struct QueueItem {
     pub days_left: i64,
     /// Последняя непустая заметка задачи (предзаполняет поле заметки); пусто, если нет.
     pub last_note: String,
+    /// Задача на LeetCode.
+    pub url: Option<String>,
 }
 
 impl QueueItem {
@@ -44,11 +47,24 @@ pub struct DoneItem {
     pub attempt_id: i64,
     pub number: i32,
     pub title: String,
+    pub difficulty: Difficulty,
+    pub pattern: String,
+    /// Оценки всех попыток по порядку, включая сегодняшние.
+    pub grades: Vec<Grade>,
     pub grade: Grade,
     pub interval: i32,
+    pub url: Option<String>,
 }
 
 impl DoneItem {
+    pub fn letter(&self) -> &'static str {
+        difficulty_letter(self.difficulty)
+    }
+
+    pub fn bars(&self) -> Vec<&'static str> {
+        self.grades.iter().map(|g| grade_css(*g)).collect()
+    }
+
     pub fn grade_name(&self) -> &'static str {
         grade_name(self.grade)
     }
@@ -64,13 +80,16 @@ pub struct Counters {
     pub today: usize,
     pub new_today: usize,
     pub new_per_day: i32,
+    /// Задачи, повторённые сегодня (новые не в счёт).
+    pub repeats_done_today: usize,
+    pub max_repeats_per_day: i32,
     pub total: usize,
     pub goal_total: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodayView {
-    /// К повтору сегодня (не больше `max_repeats_per_day`).
+    /// К повтору сегодня: не больше `max_repeats_per_day` минус уже повторённые.
     pub due: Vec<QueueItem>,
     /// Не поместились в лимит: «переносится на завтра».
     pub deferred: Vec<QueueItem>,
@@ -119,11 +138,15 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
     let mut overdue = 0;
     let mut due_today = 0;
     let mut new_today = 0;
+    let mut repeats_done_today = 0;
 
     for p in states {
-        if p.attempts.first().is_some_and(|a| a.solved_on == today) {
+        let new = p.attempts.first().is_some_and(|a| a.solved_on == today);
+        if new {
             new_today += 1;
         }
+        let url = leetcode_url(p.slug.as_deref(), &p.title);
+        let grades: Vec<Grade> = p.steps.iter().map(|s| s.grade).collect();
         let mut solved_today = false;
         for (a, step) in p.attempts.iter().zip(&p.steps) {
             if a.solved_on == today {
@@ -132,13 +155,20 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
                     attempt_id: a.id,
                     number: p.number,
                     title: p.title.clone(),
+                    difficulty: p.difficulty,
+                    pattern: p.pattern.clone(),
+                    grades: grades.clone(),
                     grade: step.grade,
                     interval: step.interval,
+                    url: url.clone(),
                 });
             }
         }
         // Решённая сегодня задача живёт только в «Сделано сегодня».
         if solved_today {
+            if !new {
+                repeats_done_today += 1;
+            }
             continue;
         }
         let item = || QueueItem {
@@ -146,9 +176,10 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
             title: p.title.clone(),
             difficulty: p.difficulty,
             pattern: p.pattern.clone(),
-            grades: p.steps.iter().map(|s| s.grade).collect(),
+            grades: grades.clone(),
             days_left: (p.due - today).whole_days(),
             last_note: last_note(&p.attempts).unwrap_or_default().to_owned(),
+            url: url.clone(),
         };
         match status(p.due, today, settings.soon_days) {
             Status::Overdue => {
@@ -169,7 +200,10 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
     // Последняя записанная — сверху.
     done.sort_by_key(|d| std::cmp::Reverse(d.attempt_id));
 
-    let limit = usize::try_from(settings.max_repeats_per_day).unwrap_or(0);
+    // Лимит — на весь день: уже повторённое его расходует.
+    let limit = usize::try_from(settings.max_repeats_per_day)
+        .unwrap_or(0)
+        .saturating_sub(repeats_done_today);
     let deferred = queue.split_off(limit.min(queue.len()));
 
     TodayView {
@@ -182,6 +216,8 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
             today: due_today,
             new_today,
             new_per_day: settings.new_per_day,
+            repeats_done_today,
+            max_repeats_per_day: settings.max_repeats_per_day,
             total: states.len(),
             goal_total: settings.goal_total,
         },
@@ -217,6 +253,7 @@ mod tests {
         ProblemState {
             number,
             title: format!("P{number}"),
+            slug: None,
             difficulty: Difficulty::Medium,
             pattern: "Two pointers".into(),
             attempts: solved
@@ -305,6 +342,56 @@ mod tests {
         let v = build_today(&[old(1, 0)], TODAY, &s);
         assert!(v.due.is_empty());
         assert_eq!(numbers(&v.deferred), [1]);
+    }
+
+    /// `done` задач, повторённых сегодня, и `waiting` ждущих повтора.
+    fn day(done: i32, waiting: i32) -> Vec<ProblemState> {
+        (1..=done)
+            .map(|n| problem(n, &[date!(2026 - 11 - 01), TODAY], due_in(7)))
+            .chain((done + 1..=done + waiting).map(|n| old(n, -1)))
+            .collect()
+    }
+
+    #[test]
+    fn done_repeats_consume_the_daily_limit() {
+        let v = build_today(&day(3, 10), TODAY, &settings());
+        assert_eq!((v.due.len(), v.deferred.len()), (5, 5));
+        assert_eq!(v.counters.repeats_done_today, 3);
+        assert_eq!(v.counters.max_repeats_per_day, 8);
+    }
+
+    #[test]
+    fn exhausted_limit_defers_everything() {
+        for done in [8, 9] {
+            let v = build_today(&day(done, 4), TODAY, &settings());
+            assert!(v.due.is_empty(), "сделано {done}");
+            assert_eq!(v.deferred.len(), 4);
+        }
+    }
+
+    #[test]
+    fn new_problem_does_not_consume_repeat_limit() {
+        let mut states = day(0, 10);
+        states.push(problem(100, &[TODAY], due_in(3)));
+        // Новая, решённая за день дважды, — тоже не повтор.
+        states.push(problem(101, &[TODAY, TODAY], due_in(3)));
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(v.due.len(), 8);
+        assert_eq!(v.counters.repeats_done_today, 0);
+        assert_eq!(v.counters.new_today, 2);
+    }
+
+    #[test]
+    fn two_attempts_of_one_problem_are_one_repeat() {
+        let states = [problem(
+            1,
+            &[date!(2026 - 11 - 01), TODAY, TODAY],
+            due_in(7),
+        )];
+        let v = build_today(&states, TODAY, &settings());
+        assert_eq!(v.counters.repeats_done_today, 1);
+        assert_eq!(v.done.len(), 2);
+        assert_eq!(v.done[0].grades.len(), 3);
     }
 
     #[test]
