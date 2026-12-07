@@ -183,8 +183,16 @@ form:invalid button.res { opacity: .35; pointer-events: none; }
 
 details.more { margin-top: .4rem; }
 details.more summary { cursor: pointer; color: var(--muted); width: 2.5rem; padding: .2rem 0; }
-details.more textarea, details.more input[type=date] { margin-top: .4rem; }
 details.more label { display: block; margin-top: .4rem; font-size: .9rem; color: var(--muted); }
+details.more textarea, details.more input[type=date] { margin-top: .4rem; }
+/* iOS Safari: у date-поля своя минимальная ширина — принудительно ужимаем под строку. */
+details.more textarea, details.more input[type=date],
+.newform textarea, .newform input[type=date] {
+  display: block; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  -webkit-appearance: none; appearance: none;
+}
+/* appearance:none на iOS схлопывает высоту пустого date-поля. */
+input[type=date] { min-height: 2.6rem; }
 
 details.block { margin: 0 0 1rem; }
 details.block > summary { cursor: pointer; color: var(--muted); padding: .4rem 0; font-weight: 600; }

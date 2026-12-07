@@ -3,7 +3,7 @@
 use time::Date;
 
 use crate::domain::schedule::{Difficulty, Grade, Status, status};
-use crate::repo::{AppSettings, ProblemState};
+use crate::repo::{AppSettings, AttemptRow, ProblemState};
 
 /// Задача в очереди повторов или в блоке «Скоро».
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub struct QueueItem {
     pub grades: Vec<Grade>,
     /// `due - today`: < 0 — просрочено.
     pub days_left: i64,
+    /// Последняя непустая заметка задачи (предзаполняет поле заметки); пусто, если нет.
+    pub last_note: String,
 }
 
 impl QueueItem {
@@ -101,6 +103,15 @@ pub fn grade_css(g: Grade) -> &'static str {
     }
 }
 
+/// Последняя непустая заметка; `attempts` — по `(solved_on, id)`.
+pub fn last_note(attempts: &[AttemptRow]) -> Option<&str> {
+    attempts
+        .iter()
+        .rev()
+        .filter_map(|a| a.note.as_deref())
+        .find(|n| !n.trim().is_empty())
+}
+
 pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings) -> TodayView {
     let mut queue = Vec::new();
     let mut soon = Vec::new();
@@ -137,6 +148,7 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
             pattern: p.pattern.clone(),
             grades: p.steps.iter().map(|s| s.grade).collect(),
             days_left: (p.due - today).whole_days(),
+            last_note: last_note(&p.attempts).unwrap_or_default().to_owned(),
         };
         match status(p.due, today, settings.soon_days) {
             Status::Overdue => {
@@ -180,7 +192,6 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
 mod tests {
     use super::*;
     use crate::domain::schedule::{Help, ScheduleSettings, Step};
-    use crate::repo::AttemptRow;
     use time::Duration;
     use time::macros::date;
 
@@ -242,6 +253,26 @@ mod tests {
 
     fn numbers(items: &[QueueItem]) -> Vec<i32> {
         items.iter().map(|i| i.number).collect()
+    }
+
+    #[test]
+    fn last_note_skips_empty_and_takes_latest() {
+        let mut p = problem(1, &[date!(2026 - 01 - 01); 4], due_in(0));
+        for (a, n) in p
+            .attempts
+            .iter_mut()
+            .zip([Some("old"), Some("new"), Some("  "), None])
+        {
+            a.note = n.map(str::to_owned);
+        }
+        assert_eq!(last_note(&p.attempts), Some("new"));
+        let v = build_today(&[p.clone()], TODAY, &settings());
+        assert_eq!(v.due[0].last_note, "new");
+        for a in &mut p.attempts {
+            a.note = Some(" ".into());
+        }
+        assert_eq!(last_note(&p.attempts), None);
+        assert_eq!(last_note(&[]), None);
     }
 
     #[test]

@@ -48,7 +48,8 @@
   var num = document.getElementById('number');
   var fields = ['title', 'difficulty', 'pattern'].map(function (id) { return document.getElementById(id); });
   var hint = document.getElementById('hint');
-  var locked = false, seq = 0;
+  var note = document.querySelector('textarea[name=note]');
+  var locked = false, seq = 0, autoNote = null;
   function lock(on) {
     fields.forEach(function (el) { el.disabled = on; });
     hint.textContent = on ? 'Задача уже есть — запишется новая попытка.' : '';
@@ -70,6 +71,11 @@
         fields[1].value = p.difficulty;
         fields[2].value = String(p.pattern_id);
         lock(true);
+        // Подставляем последнюю заметку, не затирая то, что пользователь набрал сам.
+        if (note.value === '' || note.value === autoNote) {
+          autoNote = p.last_note || '';
+          note.value = autoNote;
+        }
       })
       .catch(function () {});
   }

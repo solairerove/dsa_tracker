@@ -231,6 +231,18 @@ pub async fn get_problem(pool: &PgPool, number: i32) -> sqlx::Result<Option<Prob
     }))
 }
 
+/// Последняя непустая заметка задачи (по `solved_on`, `id`).
+pub async fn last_note(pool: &PgPool, number: i32) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        r#"SELECT note AS "note!" FROM attempts
+           WHERE problem = $1 AND note IS NOT NULL AND btrim(note) <> ''
+           ORDER BY solved_on DESC, id DESC LIMIT 1"#,
+        number
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 #[derive(Debug, Clone)]
 pub struct NewProblem {
     pub number: i32,

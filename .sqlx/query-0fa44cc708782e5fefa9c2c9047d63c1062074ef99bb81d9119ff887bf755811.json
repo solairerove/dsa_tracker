@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT note AS \"note!\" FROM attempts\n           WHERE problem = $1 AND note IS NOT NULL AND btrim(note) <> ''\n           ORDER BY solved_on DESC, id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "note!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0fa44cc708782e5fefa9c2c9047d63c1062074ef99bb81d9119ff887bf755811"
+}

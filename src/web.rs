@@ -306,6 +306,11 @@ struct ParsedAttempt {
     solved_on: Date,
 }
 
+/// Браузер шлёт переводы строк как CRLF; храним LF.
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn parse_attempt(form: &AttemptForm, today: Date) -> Result<ParsedAttempt, String> {
     let number = form
         .problem
@@ -331,7 +336,7 @@ fn parse_attempt(form: &AttemptForm, today: Date) -> Result<ParsedAttempt, Strin
         "" => today,
         s => Date::parse(s, DATE_FORMAT).map_err(|_| "Дата — в формате ГГГГ-ММ-ДД")?,
     };
-    let note = Some(form.note.trim().to_owned()).filter(|n| !n.is_empty());
+    let note = Some(normalize_newlines(&form.note).trim().to_owned()).filter(|n| !n.is_empty());
     Ok(ParsedAttempt {
         number,
         minutes,
@@ -492,11 +497,17 @@ struct ApiProblem {
     difficulty: &'static str,
     pattern_id: i32,
     pattern: String,
+    last_note: Option<String>,
 }
 
 async fn api_problem(State(state): State<AppState>, Path(n): Path<i32>) -> Response {
+    let note = match repo::last_note(&state.pool, n).await {
+        Ok(n) => n,
+        Err(e) => return internal(&e.to_string()),
+    };
     match repo::get_problem(&state.pool, n).await {
         Ok(Some(p)) => Json(ApiProblem {
+            last_note: note,
             number: p.number,
             title: p.title,
             difficulty: match p.difficulty {
@@ -769,6 +780,19 @@ mod tests {
                 solved_on: D,
             }
         );
+    }
+
+    #[test]
+    fn newlines_are_normalized() {
+        assert_eq!(normalize_newlines("a\r\nb\rc\n"), "a\nb\nc\n");
+        let f = form(&[
+            ("problem", "1"),
+            ("minutes", "5"),
+            ("help", "None"),
+            ("note", "x\r\ny\r\n"),
+        ]);
+        let p = parse_attempt(&f, D).unwrap();
+        assert_eq!(p.note.as_deref(), Some("x\ny"));
     }
 
     #[test]
@@ -1314,6 +1338,35 @@ mod tests {
         assert!(json.contains("\"pattern_id\""), "{json}");
         let resp = c.get("/api/problems/999").await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn last_note_is_latest_non_empty(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let json = body(c.get("/api/problems/1").await).await;
+        assert!(json.contains("\"last_note\":null"), "{json}");
+        for (day, note) in [
+            ("2026-11-02", Some("first")),
+            ("2026-11-03", Some("second")),
+            ("2026-11-04", Some("  ")),
+            ("2026-11-05", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO attempts (problem, solved_on, minutes, help, note) VALUES (1, $1::date, 5, 'Solution', $2)",
+            )
+            .bind(day)
+            .bind(note)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let json = body(c.get("/api/problems/1").await).await;
+        assert!(json.contains("\"last_note\":\"second\""), "{json}");
+        let html = body(c.get("/").await).await;
+        assert!(html.contains(">second</textarea>"), "{html}");
     }
 
     #[sqlx::test]

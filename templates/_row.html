@@ -19,8 +19,10 @@
     </div>
     <details class="more">
       <summary aria-label="Заметка и дата">✎</summary>
-      <textarea name="note" rows="2" placeholder="Заметка"></textarea>
-      <label>Дата <input type="date" name="solved_on" value="{{ q.today }}"></label>
+      <textarea name="note" rows="2" placeholder="Заметка">{{ item.last_note }}</textarea>
+      <label>Дата
+        <input type="date" name="solved_on" value="{{ q.today }}">
+      </label>
     </details>
   </form>
 </li>
