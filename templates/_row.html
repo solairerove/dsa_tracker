@@ -1,7 +1,7 @@
 <li class="row">
   <div class="head">
     <span class="num">#{{ item.number }}</span>
-    <span class="title">{{ item.title }}</span>
+    <a class="title" href="/problems/{{ item.number }}">{{ item.title }}</a>
     <span class="diff">{{ item.letter() }}</span>
     <span class="pat">{{ item.pattern }}</span>
   </div>

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.number, p.title, p.difficulty AS \"difficulty: DbDifficulty\",\n                  p.pattern_id, pt.name AS pattern\n           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id\n           WHERE p.number = $1",
+  "query": "SELECT p.number, p.title, p.difficulty AS \"difficulty: DbDifficulty\",\n                  p.pattern_id, pt.name AS pattern, p.slug\n           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id\n           WHERE p.number = $1",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "name"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "slug"
+          }
+        }
       }
     ],
     "parameters": {
@@ -80,8 +91,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "c0119874e4282fff2e19f2c4ab4ad444de93473421c2d0b76c8a7bda98a5b308"
+  "hash": "fb2e83c1117741731d0810f4eb7370e47da94374690a5207486577fa083b9ff7"
 }

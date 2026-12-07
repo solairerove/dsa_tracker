@@ -31,7 +31,7 @@
     <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" value="{{ form.minutes }}">
   </label>
   <label>Заметка
-    <textarea name="note" rows="2">{{ form.note }}</textarea>
+    <textarea name="note" rows="2"{% if auto_note %} data-auto{% endif %}>{{ form.note }}</textarea>
   </label>
   <label>Дата
     <input type="date" name="solved_on" value="{% if form.solved_on.is_empty() %}{{ today }}{% else %}{{ form.solved_on }}{% endif %}">
@@ -49,7 +49,8 @@
   var fields = ['title', 'difficulty', 'pattern'].map(function (id) { return document.getElementById(id); });
   var hint = document.getElementById('hint');
   var note = document.querySelector('textarea[name=note]');
-  var locked = false, seq = 0, autoNote = null;
+  var locked = false, seq = 0;
+  var autoNote = note.hasAttribute('data-auto') ? note.value : null;
   function lock(on) {
     fields.forEach(function (el) { el.disabled = on; });
     hint.textContent = on ? 'Задача уже есть — запишется новая попытка.' : '';

@@ -82,14 +82,20 @@ impl HistoryFilter {
         {
             return false;
         }
-        let q = self.q.trim();
-        if q.is_empty() {
-            return true;
-        }
-        match q.parse::<i32>() {
-            Ok(n) => e.number == n,
-            Err(_) => e.title.to_lowercase().contains(&q.to_lowercase()),
-        }
+        matches_query(&self.q, e.number, &e.title)
+    }
+}
+
+/// Поиск по задаче: число — точный номер, иначе подстрока названия без учёта регистра.
+/// Пустой запрос подходит всем.
+pub fn matches_query(q: &str, number: i32, title: &str) -> bool {
+    let q = q.trim();
+    if q.is_empty() {
+        return true;
+    }
+    match q.parse::<i32>() {
+        Ok(n) => number == n,
+        Err(_) => title.to_lowercase().contains(&q.to_lowercase()),
     }
 }
 

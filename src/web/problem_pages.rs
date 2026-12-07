@@ -1,0 +1,339 @@
+//! Список задач (SPEC §7.3) и карточка задачи (§7.4).
+
+use askama::Template;
+use axum::Form;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+
+use super::{AppState, Fail, difficulty_name, internal, parse_problem_fields, render};
+use dsa_tracker::csv_log::help_name;
+use dsa_tracker::domain::queue::{
+    difficulty_letter, grade_css, grade_name, last_note as latest_note,
+};
+use dsa_tracker::domain::schedule::{Status, status};
+use dsa_tracker::export::format_date;
+use dsa_tracker::problems::{ProblemFilter, Sort, build_groups, repeat_label, slugify};
+use dsa_tracker::repo::{
+    self, PatternRow, ProblemEdit, ProblemState, load_problem_states, load_settings,
+};
+
+/// Фильтры и сортировка списка в query. Неизвестные значения игнорируются.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub(super) struct ListQuery {
+    sort: String,
+    due: String,
+    weak: String,
+    q: String,
+}
+
+impl ListQuery {
+    fn sort_by(&self) -> Sort {
+        match self.sort.as_str() {
+            "due" => Sort::Due,
+            "weak" => Sort::Weakness,
+            _ => Sort::Number,
+        }
+    }
+    fn is_sort(&self, v: &str) -> bool {
+        self.sort == v
+    }
+    fn due_only(&self) -> bool {
+        !self.due.is_empty()
+    }
+    fn weak_only(&self) -> bool {
+        !self.weak.is_empty()
+    }
+    fn filtered(&self) -> bool {
+        self.due_only() || self.weak_only() || !self.q.trim().is_empty()
+    }
+}
+
+struct RowView {
+    number: i32,
+    title: String,
+    letter: &'static str,
+    bars: Vec<&'static str>,
+    grade: &'static str,
+    grade_css: &'static str,
+    label: String,
+    overdue: bool,
+}
+
+struct GroupView {
+    pattern: String,
+    total: usize,
+    clean_pct: u32,
+    due: usize,
+    rows: Vec<RowView>,
+}
+
+#[derive(Template)]
+#[template(path = "problems.html")]
+struct ProblemsPage {
+    active: &'static str,
+    q: ListQuery,
+    groups: Vec<GroupView>,
+    shown: usize,
+    all: usize,
+}
+
+async fn list_page(state: &AppState, q: ListQuery) -> Result<ProblemsPage, Fail> {
+    let settings = load_settings(&state.pool).await?;
+    let today = state.today(&settings)?;
+    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let patterns = repo::list_patterns(&state.pool).await?;
+    let names: Vec<&str> = patterns.iter().map(|p| p.name.as_str()).collect();
+    let filter = ProblemFilter {
+        due_only: q.due_only(),
+        weak_only: q.weak_only(),
+        q: q.q.clone(),
+    };
+    let groups: Vec<GroupView> = build_groups(&states, &names, today, &filter, q.sort_by())
+        .into_iter()
+        .map(|g| GroupView {
+            pattern: g.pattern,
+            total: g.total,
+            clean_pct: g.clean_pct,
+            due: g.due,
+            rows: g
+                .rows
+                .into_iter()
+                .map(|r| RowView {
+                    number: r.number,
+                    title: r.title,
+                    letter: difficulty_letter(r.difficulty),
+                    bars: r.grades.iter().map(|g| grade_css(*g)).collect(),
+                    grade: grade_name(r.last_grade),
+                    grade_css: grade_css(r.last_grade),
+                    label: repeat_label(r.days_left),
+                    overdue: r.days_left < 0,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(ProblemsPage {
+        active: "problems",
+        shown: groups.iter().map(|g| g.rows.len()).sum(),
+        all: states.len(),
+        q,
+        groups,
+    })
+}
+
+pub(super) async fn list(State(state): State<AppState>, Query(q): Query<ListQuery>) -> Response {
+    match list_page(&state, q).await {
+        Ok(page) => render(page),
+        Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
+    }
+}
+
+/// Поля формы задачи.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub(super) struct ProblemForm {
+    title: String,
+    difficulty: String,
+    pattern_id: String,
+    slug: String,
+}
+
+impl ProblemForm {
+    fn diff_is(&self, v: &str) -> bool {
+        self.difficulty == v
+    }
+    fn pat_is(&self, id: &i32) -> bool {
+        self.pattern_id == id.to_string()
+    }
+}
+
+/// Пусто — `None` (slug вычисляется из названия); иначе только `a-z0-9-`.
+fn parse_slug(s: &str) -> Result<Option<String>, String> {
+    let slug = s.trim().to_ascii_lowercase();
+    if slug.is_empty() {
+        return Ok(None);
+    }
+    let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if slug.len() > 200 || !slug.chars().all(valid) {
+        return Err("Slug — только латиница, цифры и дефис (часть адреса после /problems/)".into());
+    }
+    Ok(Some(slug))
+}
+
+struct CardAttempt {
+    date: String,
+    minutes: i32,
+    help: &'static str,
+    grade: &'static str,
+    grade_css: &'static str,
+    interval: i32,
+    note: String,
+    edit_url: String,
+}
+
+#[derive(Template)]
+#[template(path = "problem.html")]
+struct ProblemPage {
+    active: &'static str,
+    number: i32,
+    title: String,
+    letter: &'static str,
+    pattern: String,
+    /// Пусто, если из названия slug не получается.
+    leetcode_slug: String,
+    interval: i32,
+    due: String,
+    status: String,
+    overdue: bool,
+    note: Option<String>,
+    attempts: Vec<CardAttempt>,
+    patterns: Vec<PatternRow>,
+    form: ProblemForm,
+    auto_slug: String,
+    error: Option<String>,
+}
+
+fn attempts_view(p: &ProblemState) -> Vec<CardAttempt> {
+    p.attempts
+        .iter()
+        .zip(&p.steps)
+        .map(|(a, s)| CardAttempt {
+            date: format_date(a.solved_on),
+            minutes: a.minutes,
+            help: help_name(a.help),
+            grade: grade_name(s.grade),
+            grade_css: grade_css(s.grade),
+            interval: s.interval,
+            note: a.note.clone().unwrap_or_default(),
+            edit_url: format!("/attempts/{}/edit?ret=/problems/{}", a.id, p.number),
+        })
+        .collect()
+}
+
+/// `None`, если задачи нет. `form` — введённое пользователем (при ошибке), иначе из БД.
+async fn card_page(
+    state: &AppState,
+    number: i32,
+    form: Option<ProblemForm>,
+    error: Option<String>,
+) -> Result<Option<ProblemPage>, Fail> {
+    let Some(info) = repo::get_problem(&state.pool, number).await? else {
+        return Ok(None);
+    };
+    let settings = load_settings(&state.pool).await?;
+    let today = state.today(&settings)?;
+    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let Some(p) = states.iter().find(|p| p.number == number) else {
+        return Ok(None);
+    };
+    let Some(last) = p.steps.last() else {
+        return Ok(None);
+    };
+    let days_left = (p.due - today).whole_days();
+    let status = match status(p.due, today, settings.soon_days) {
+        Status::Overdue => format!("Просрочено {} дн", -days_left),
+        Status::Today => "Сегодня".to_owned(),
+        Status::Soon => format!("Скоро, через {days_left} дн"),
+        Status::Scheduled => format!("Запланировано, через {days_left} дн"),
+    };
+    let auto_slug = slugify(&info.title);
+    let leetcode_slug = info.slug.clone().unwrap_or_else(|| auto_slug.clone());
+    let form = form.unwrap_or_else(|| ProblemForm {
+        title: info.title.clone(),
+        difficulty: difficulty_name(info.difficulty).to_owned(),
+        pattern_id: info.pattern_id.to_string(),
+        slug: info.slug.clone().unwrap_or_default(),
+    });
+    Ok(Some(ProblemPage {
+        active: "problems",
+        number,
+        title: info.title,
+        letter: difficulty_letter(info.difficulty),
+        pattern: info.pattern,
+        leetcode_slug,
+        interval: last.interval,
+        due: format_date(p.due),
+        status,
+        overdue: days_left < 0,
+        note: latest_note(&p.attempts).map(str::to_owned),
+        attempts: attempts_view(p),
+        patterns: repo::list_patterns(&state.pool).await?,
+        form,
+        auto_slug,
+        error,
+    }))
+}
+
+fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, "Задача не найдена").into_response()
+}
+
+pub(super) async fn card(State(state): State<AppState>, Path(n): Path<i32>) -> Response {
+    match card_page(&state, n, None, None).await {
+        Ok(Some(page)) => render(page),
+        Ok(None) => not_found(),
+        Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
+    }
+}
+
+/// `Ok(false)` — задачи нет.
+async fn save_problem(state: &AppState, number: i32, form: &ProblemForm) -> Result<bool, Fail> {
+    if repo::get_problem(&state.pool, number).await?.is_none() {
+        return Ok(false);
+    }
+    let patterns = repo::list_patterns(&state.pool).await?;
+    let (title, difficulty, pattern_id) =
+        parse_problem_fields(&form.title, &form.difficulty, &form.pattern_id, &patterns)
+            .map_err(Fail::Invalid)?;
+    let edit = ProblemEdit {
+        title,
+        difficulty,
+        pattern_id,
+        slug: parse_slug(&form.slug).map_err(Fail::Invalid)?,
+    };
+    Ok(repo::update_problem(&state.pool, number, &edit).await?)
+}
+
+pub(super) async fn update(
+    State(state): State<AppState>,
+    Path(n): Path<i32>,
+    Form(form): Form<ProblemForm>,
+) -> Response {
+    match save_problem(&state, n, &form).await {
+        Ok(true) => Redirect::to(&format!("/problems/{n}")).into_response(),
+        Ok(false) => not_found(),
+        Err(Fail::Invalid(msg)) => match card_page(&state, n, Some(form), Some(msg)).await {
+            Ok(Some(page)) => (StatusCode::UNPROCESSABLE_ENTITY, render(page)).into_response(),
+            Ok(None) => not_found(),
+            Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
+        },
+        Err(Fail::Internal(m)) => internal(&m),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slug_input_is_validated() {
+        assert_eq!(parse_slug("  "), Ok(None));
+        assert_eq!(parse_slug(" Powx-N "), Ok(Some("powx-n".into())));
+        for bad in ["a b", "../x", "https://leetcode.com/problems/x/", "ё"] {
+            assert!(parse_slug(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn list_query_ignores_unknown_sort() {
+        let q = |sort: &str| ListQuery {
+            sort: sort.into(),
+            ..Default::default()
+        };
+        assert_eq!(q("due").sort_by(), Sort::Due);
+        assert_eq!(q("weak").sort_by(), Sort::Weakness);
+        assert_eq!(q("zzz").sort_by(), Sort::Number);
+        assert!(!q("due").filtered());
+    }
+}

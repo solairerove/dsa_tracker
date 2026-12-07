@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}#{{ number }} {{ title }} · DSA Tracker{% endblock %}
+{% block content %}
+<h1 class="problem-title">#{{ number }} {{ title }}</h1>
+<p class="summary">
+  <span class="diff-badge">{{ letter }}</span> {{ pattern }}
+  {% if !leetcode_slug.is_empty() %}
+  · <a href="https://leetcode.com/problems/{{ leetcode_slug }}/" target="_blank" rel="noopener">Открыть на LeetCode ↗</a>
+  {% endif %}
+</p>
+<dl class="card facts">
+  <div><dt>Интервал</dt><dd>{{ interval }} дн</dd></div>
+  <div><dt>Повтор</dt><dd>{{ due }}</dd></div>
+  <div><dt>Статус</dt><dd{% if overdue %} class="overdue"{% endif %}>{{ status }}</dd></div>
+</dl>
+<a class="button" href="/attempts/new?problem={{ number }}">Записать попытку</a>
+{% if let Some(n) = note %}
+<p class="card big-note">{{ n }}</p>
+{% endif %}
+
+<h2>Попытки ({{ attempts.len() }})</h2>
+<ol class="rows">
+  {% for a in attempts %}
+  <li class="row">
+    <div class="meta hist-meta">
+      <span>{{ a.date }}</span>
+      <span>{{ a.minutes }} мин</span>
+      <span>{{ a.help }}</span>
+      <span class="grade {{ a.grade_css }}">{{ a.grade }}</span>
+      <span>→ {{ a.interval }} дн</span>
+    </div>
+    {% if !a.note.is_empty() %}<p class="attempt-note">{{ a.note }}</p>{% endif %}
+    <div class="hist-actions"><a href="{{ a.edit_url }}">Изменить</a></div>
+  </li>
+  {% endfor %}
+</ol>
+
+<h2>Задача</h2>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form class="card newform" method="post" action="/problems/{{ number }}">
+  <label>Название
+    <input type="text" name="title" required maxlength="200" value="{{ form.title }}">
+  </label>
+  <label>Сложность
+    <select name="difficulty" required>
+      <option value="Easy"{% if form.diff_is("Easy") %} selected{% endif %}>Easy</option>
+      <option value="Medium"{% if form.diff_is("Medium") %} selected{% endif %}>Medium</option>
+      <option value="Hard"{% if form.diff_is("Hard") %} selected{% endif %}>Hard</option>
+    </select>
+  </label>
+  <p class="hint">Смена сложности меняет лимит времени и пересчитывает Clean/Slow всех попыток.</p>
+  <label>Паттерн
+    <select name="pattern_id" required>
+      {% for p in patterns %}
+      <option value="{{ p.id }}"{% if form.pat_is(p.id) %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Slug (пусто — из названия)
+    <input type="text" name="slug" maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false" value="{{ form.slug }}" placeholder="{{ auto_slug }}">
+  </label>
+  <button type="submit">Сохранить</button>
+</form>
+<p><a href="/problems">← К задачам</a></p>
+{% endblock %}

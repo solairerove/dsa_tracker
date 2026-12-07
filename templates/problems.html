@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Задачи · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Задачи</h1>
+<form class="card pfilters" method="get" action="/problems">
+  <label>Поиск
+    <input type="search" name="q" value="{{ q.q }}" placeholder="Номер или название">
+  </label>
+  <label>Сортировка
+    <select name="sort">
+      <option value="number">По номеру</option>
+      <option value="due"{% if q.is_sort("due") %} selected{% endif %}>По дате повтора</option>
+      <option value="weak"{% if q.is_sort("weak") %} selected{% endif %}>По слабости</option>
+    </select>
+  </label>
+  <div class="checks">
+    <label><input type="checkbox" name="due" value="1"{% if q.due_only() %} checked{% endif %}> к повтору</label>
+    <label><input type="checkbox" name="weak" value="1"{% if q.weak_only() %} checked{% endif %}> слабые</label>
+  </div>
+  <div class="filter-actions">
+    <button type="submit">Применить</button>
+    <a href="/problems">Сбросить</a>
+  </div>
+</form>
+<p class="summary">Показано <b>{{ shown }}</b> из {{ all }}</p>
+{% if groups.is_empty() %}
+<p class="empty">Ничего не найдено.</p>
+{% endif %}
+{% for g in groups %}
+<details class="block group" open>
+  <summary>
+    <span class="group-name">{{ g.pattern }}</span>
+    <span class="group-stats">задач {{ g.total }} · Clean {{ g.clean_pct }}% · к повтору {{ g.due }}{% if q.filtered() %} · показано {{ g.rows.len() }}{% endif %}</span>
+  </summary>
+  <ul class="rows">
+    {% for r in g.rows %}
+    <li class="row">
+      <div class="head">
+        <span class="num">#{{ r.number }}</span>
+        <a class="title" href="/problems/{{ r.number }}">{{ r.title }}</a>
+        <span class="diff">{{ r.letter }}</span>
+      </div>
+      <div class="meta">
+        <span class="bars">{% for b in r.bars %}<i class="bar {{ b }}"></i>{% endfor %}</span>
+        <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
+        <span class="due{% if r.overdue %} overdue{% endif %}">{{ r.label }}</span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endfor %}
+{% endblock %}

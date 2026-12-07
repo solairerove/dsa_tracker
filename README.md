@@ -27,7 +27,7 @@ cargo run
 cargo fmt && cargo clippy -- -D warnings && cargo test
 ```
 
-Тесты не требуют БД.
+Тесты не требуют БД; тесты с БД — `docker compose up -d --wait && cargo test -- --include-ignored`.
 
 ### Запросы sqlx и `.sqlx`
 
@@ -41,6 +41,24 @@ cargo sqlx prepare               # обновить .sqlx/, закоммитит
 ```
 
 Сборка без БД: `SQLX_OFFLINE=true cargo build`. Образ: `docker build .`.
+
+### Проверка вёрстки (скриншоты)
+
+Только для локальной разработки: Python и Playwright в образ и сборку не попадают.
+
+```sh
+python3 -m venv tools/.venv                               # один раз
+tools/.venv/bin/pip install -r tools/requirements.txt
+tools/.venv/bin/playwright install webkit chromium
+# в другом терминале должно работать приложение (cargo run)
+tools/.venv/bin/python tools/screenshots.py               # --problem 560, --base http://localhost:8080
+```
+
+С `uv`: `uv venv tools/.venv && uv pip install -p tools/.venv -r tools/requirements.txt`.
+
+Снимает экраны в WebKit (iPhone 13) и Chromium (360px) в `tools/screenshots/<движок>-<экран>.png`
+и печатает страницы с горизонтальной прокруткой (тогда код выхода 1). Пароль берётся из
+`APP_PASSWORD` или `.env`; данные не меняются.
 
 ## Переменные окружения
 
@@ -71,7 +89,8 @@ cargo sqlx prepare               # обновить .sqlx/, закоммитит
 «Настройки» → «Экспорт» (или <https://ваш-домен/export.csv>) отдаёт `dsa_tracker_YYYY-MM-DD.csv`
 в формате листа Log: его можно импортировать обратно («Настройки» → «Импорт», дубли
 пропускаются) и открыть в Google Sheets. Попытки, задачи и паттерны, которые в них
-встречаются, восстанавливаются без потерь; **настройки и паттерны без попыток — нет**.
+встречаются, восстанавливаются без потерь; **настройки, паттерны без попыток и ручной slug
+задач — нет**.
 Полный снимок данных в JSON — `/export.json` (patterns, problems, attempts, settings).
 
 ### Полный бэкап — `pg_dump` через Railway CLI

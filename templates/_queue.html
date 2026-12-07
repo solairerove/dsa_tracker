@@ -35,7 +35,7 @@
       <li class="row">
         <div class="head">
           <span class="num">#{{ item.number }}</span>
-          <span class="title">{{ item.title }}</span>
+          <a class="title" href="/problems/{{ item.number }}">{{ item.title }}</a>
           <span class="diff">{{ item.letter() }}</span>
           <span class="pat">{{ item.pattern }}</span>
         </div>
@@ -57,7 +57,7 @@
       <li class="row done">
         <div class="head">
           <span class="num">#{{ d.number }}</span>
-          <span class="title">{{ d.title }}</span>
+          <a class="title" href="/problems/{{ d.number }}">{{ d.title }}</a>
         </div>
         <div class="meta">
           <span class="grade {{ d.css() }}">{{ d.grade_name() }}</span>

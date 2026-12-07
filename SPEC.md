@@ -74,7 +74,8 @@ CREATE TABLE problems (
   title      TEXT NOT NULL,
   difficulty difficulty NOT NULL,
   pattern_id INT NOT NULL REFERENCES patterns(id),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  slug       TEXT NULL                     -- NULL = вычислять из title по §7.4
 );
 
 CREATE TABLE attempts (
@@ -257,7 +258,8 @@ CREATE TABLE settings (                    -- ровно одна строка, 
 
 ### 7.4 Карточка задачи
 Название, ссылка `https://leetcode.com/problems/<slug>/` (slug: lowercase, всё, кроме `a-z0-9`,
-заменить на `-`, схлопнуть повторы, обрезать края; поле slug можно поправить вручную),
+заменить на `-`, схлопнуть повторы, обрезать края; поле slug можно поправить вручную —
+ручной slug хранится в БД и не попадает в CSV-экспорт, только в JSON),
 сложность и паттерн (редактируемые), текущий интервал и дата повтора.
 Последняя непустая заметка — крупно. Ниже все попытки по порядку с оценкой, интервалом и
 заметкой. Кнопка «Записать попытку».

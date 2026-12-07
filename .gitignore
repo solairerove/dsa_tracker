@@ -3,3 +3,6 @@
 .idea
 .idea/**
 .DS_Store
+tools/.venv/
+tools/screenshots/
+__pycache__/

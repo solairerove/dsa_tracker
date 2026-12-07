@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+mod problem_pages;
+
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, Multipart, Path, Query, State};
@@ -91,7 +93,11 @@ pub fn router(state: AppState) -> Router {
         .route("/export.json", get(export_json))
         .route("/api/problems/{n}", get(api_problem))
         .route("/history", get(history))
-        .route("/problems", get(problems))
+        .route("/problems", get(problem_pages::list))
+        .route(
+            "/problems/{n}",
+            get(problem_pages::card).post(problem_pages::update),
+        )
         .route("/settings", get(settings))
         .route(
             "/import/preview",
@@ -182,12 +188,8 @@ struct AttemptNewPage {
     form: AttemptForm,
     today: String,
     error: Option<String>,
-}
-#[derive(Template)]
-#[template(path = "stub.html")]
-struct StubPage {
-    active: &'static str,
-    title: &'static str,
+    /// Заметка подставлена сервером: скрипт может заменить её при смене номера.
+    auto_note: bool,
 }
 
 /// Ошибка обработчика: понятная пользователю или внутренняя (500).
@@ -332,35 +334,49 @@ fn parse_attempt(form: &AttemptForm, today: Date) -> Result<ParsedAttempt, Strin
     })
 }
 
-/// Поля новой задачи: название, сложность, паттерн (должен существовать).
+fn difficulty_name(d: Difficulty) -> &'static str {
+    match d {
+        Difficulty::Easy => "Easy",
+        Difficulty::Medium => "Medium",
+        Difficulty::Hard => "Hard",
+    }
+}
+
+/// Название, сложность и паттерн (должен существовать) — общие для новой задачи и правки.
+fn parse_problem_fields(
+    title: &str,
+    difficulty: &str,
+    pattern_id: &str,
+    patterns: &[PatternRow],
+) -> Result<(String, Difficulty, i32), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("Укажите название".into());
+    }
+    if title.chars().count() > 200 {
+        return Err("Название слишком длинное (до 200 символов)".into());
+    }
+    let difficulty = parse_difficulty(difficulty).map_err(|_| "Выберите сложность")?;
+    let pattern_id = pattern_id
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|id| patterns.iter().any(|p| p.id == *id))
+        .ok_or("Выберите паттерн")?;
+    Ok((title.to_owned(), difficulty, pattern_id))
+}
+
 fn parse_new_problem(
     form: &AttemptForm,
     number: i32,
     patterns: &[PatternRow],
 ) -> Result<NewProblem, String> {
-    let title = form.title.trim();
-    if title.is_empty() {
-        return Err("Новая задача: укажите название".into());
-    }
-    if title.chars().count() > 200 {
-        return Err("Название слишком длинное (до 200 символов)".into());
-    }
-    let difficulty = match form.difficulty.as_str() {
-        "Easy" => Difficulty::Easy,
-        "Medium" => Difficulty::Medium,
-        "Hard" => Difficulty::Hard,
-        _ => return Err("Новая задача: выберите сложность".into()),
-    };
-    let pattern_id = form
-        .pattern_id
-        .trim()
-        .parse::<i32>()
-        .ok()
-        .filter(|id| patterns.iter().any(|p| p.id == *id))
-        .ok_or("Новая задача: выберите паттерн")?;
+    let (title, difficulty, pattern_id) =
+        parse_problem_fields(&form.title, &form.difficulty, &form.pattern_id, patterns)
+            .map_err(|e| format!("Новая задача: {e}"))?;
     Ok(NewProblem {
         number,
-        title: title.to_owned(),
+        title,
         difficulty,
         pattern_id,
     })
@@ -404,6 +420,7 @@ async fn render_new_form(
     state: &AppState,
     form: AttemptForm,
     error: Option<String>,
+    auto_note: bool,
     status: StatusCode,
 ) -> Response {
     let settings = match load_settings(&state.pool).await {
@@ -424,13 +441,43 @@ async fn render_new_form(
         form,
         today: today.to_string(),
         error,
+        auto_note,
     });
     *resp.status_mut() = status;
     resp
 }
 
-async fn attempt_new(State(state): State<AppState>) -> Response {
-    render_new_form(&state, AttemptForm::default(), None, StatusCode::OK).await
+#[derive(serde::Deserialize)]
+struct NewQuery {
+    problem: Option<String>,
+}
+
+/// Форма для задачи `number`: поля задачи и последняя заметка. Нет задачи — только номер.
+async fn prefilled_form(state: &AppState, number: &str) -> sqlx::Result<AttemptForm> {
+    let mut form = AttemptForm::default();
+    let Ok(n) = number.trim().parse::<i32>() else {
+        return Ok(form);
+    };
+    form.problem = n.to_string();
+    if let Some(p) = repo::get_problem(&state.pool, n).await? {
+        form.title = p.title;
+        form.difficulty = difficulty_name(p.difficulty).to_owned();
+        form.pattern_id = p.pattern_id.to_string();
+        form.note = repo::last_note(&state.pool, n).await?.unwrap_or_default();
+    }
+    Ok(form)
+}
+
+async fn attempt_new(State(state): State<AppState>, Query(q): Query<NewQuery>) -> Response {
+    let form = match q.problem {
+        Some(n) => match prefilled_form(&state, &n).await {
+            Ok(f) => f,
+            Err(e) => return internal(&e.to_string()),
+        },
+        None => AttemptForm::default(),
+    };
+    let auto_note = !form.note.is_empty();
+    render_new_form(&state, form, None, auto_note, StatusCode::OK).await
 }
 
 async fn post_attempt(
@@ -450,7 +497,14 @@ async fn post_attempt(
         Ok(id) => Redirect::to(&format!("/?saved={id}")).into_response(),
         Err(Fail::Invalid(msg)) if htmx => htmx_queue(&state, message(msg, true)).await,
         Err(Fail::Invalid(msg)) => {
-            render_new_form(&state, form, Some(msg), StatusCode::UNPROCESSABLE_ENTITY).await
+            render_new_form(
+                &state,
+                form,
+                Some(msg),
+                false,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await
         }
         Err(Fail::Internal(m)) => internal(&m),
     }
@@ -512,11 +566,7 @@ async fn api_problem(State(state): State<AppState>, Path(n): Path<i32>) -> Respo
             last_note: note,
             number: p.number,
             title: p.title,
-            difficulty: match p.difficulty {
-                Difficulty::Easy => "Easy",
-                Difficulty::Medium => "Medium",
-                Difficulty::Hard => "Hard",
-            },
+            difficulty: difficulty_name(p.difficulty),
             pattern_id: p.pattern_id,
             pattern: p.pattern,
         })
@@ -618,6 +668,20 @@ fn history_url(back: &str) -> String {
     } else {
         format!("/history?{qs}")
     }
+}
+
+/// Путь карточки задачи — ровно `/problems/<номер>`.
+fn card_path(s: &str) -> Option<String> {
+    let digits = s.strip_prefix("/problems/")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<i32>().ok().map(|n| format!("/problems/{n}"))
+}
+
+/// Куда вернуться из правки попытки: на карточку или в историю с фильтрами.
+fn return_url(back: &str) -> String {
+    card_path(back).unwrap_or_else(|| history_url(back))
 }
 
 const NOTE_PREVIEW: usize = 60;
@@ -772,7 +836,7 @@ struct EditForm {
     help: String,
     note: String,
     solved_on: String,
-    /// query истории для возврата.
+    /// Путь карточки задачи или query истории — для возврата.
     back: String,
 }
 
@@ -792,6 +856,7 @@ struct AttemptEditPage {
     form: EditForm,
     error: Option<String>,
     cancel_url: String,
+    cancel_label: &'static str,
 }
 
 fn render_edit(
@@ -802,24 +867,37 @@ fn render_edit(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
-    let cancel_url = history_url(&form.back);
+    let cancel_url = return_url(&form.back);
+    let (active, cancel_label) = if card_path(&form.back).is_some() {
+        ("problems", "← К задаче")
+    } else {
+        ("history", "← К истории")
+    };
     let mut resp = render(AttemptEditPage {
-        active: "history",
+        active,
         id,
         number,
         title,
         form,
         error,
         cancel_url,
+        cancel_label,
     });
     *resp.status_mut() = status;
     resp
+}
+
+#[derive(serde::Deserialize)]
+struct ReturnQuery {
+    /// Путь карточки, если правка открыта из неё.
+    ret: Option<String>,
 }
 
 async fn attempt_edit(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Query(q): Query<HistoryQuery>,
+    Query(r): Query<ReturnQuery>,
 ) -> Response {
     let a = match repo::get_attempt(&state.pool, id).await {
         Ok(Some(a)) => a,
@@ -831,7 +909,11 @@ async fn attempt_edit(
         help: help_name(a.help).to_owned(),
         note: a.note.unwrap_or_default(),
         solved_on: a.solved_on.to_string(),
-        back: q.qs(),
+        back: r
+            .ret
+            .as_deref()
+            .and_then(card_path)
+            .unwrap_or_else(|| q.qs()),
     };
     render_edit(a.id, a.problem, a.title, form, None, StatusCode::OK)
 }
@@ -886,7 +968,7 @@ async fn update_attempt(
         note: p.note,
     };
     match repo::update_attempt(&state.pool, id, &edit).await {
-        Ok(true) => Redirect::to(&history_url(&form.back)).into_response(),
+        Ok(true) => Redirect::to(&return_url(&form.back)).into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "Попытка не найдена").into_response(),
         Err(e) => internal(&e.to_string()),
     }
@@ -938,13 +1020,6 @@ async fn export_json(State(state): State<AppState>) -> Response {
     }
     .await;
     result.unwrap_or_else(|(Fail::Invalid(m) | Fail::Internal(m))| internal(&m))
-}
-
-async fn problems() -> Response {
-    render(StubPage {
-        active: "problems",
-        title: "Задачи",
-    })
 }
 
 const IMPORT_LIMIT: usize = 5 * 1024 * 1024;
@@ -1117,6 +1192,7 @@ mod tests {
             "/settings",
             "/attempts/new",
             "/attempts/1/edit",
+            "/problems/1",
             "/export.csv",
             "/export.json",
             "/api/problems/1",
@@ -1144,7 +1220,12 @@ mod tests {
 
     #[tokio::test]
     async fn attempt_posts_require_login() {
-        for path in ["/attempts", "/attempts/1", "/attempts/1/delete"] {
+        for path in [
+            "/attempts",
+            "/attempts/1",
+            "/attempts/1/delete",
+            "/problems/1",
+        ] {
             let resp = app()
                 .oneshot(Request::post(path).body(Body::empty()).unwrap())
                 .await
@@ -1362,7 +1443,7 @@ mod tests {
         let resp = app
             .clone()
             .oneshot(
-                Request::get("/problems") // заглушка без БД
+                Request::get("/settings") // страница без БД
                     .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
@@ -1441,6 +1522,24 @@ mod tests {
         assert_eq!(resp.headers()[header::LOCATION], "/login");
         let set_cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(set_cookie.starts_with("session=;"), "{set_cookie}");
+    }
+
+    #[test]
+    fn return_url_accepts_only_card_path_or_history_query() {
+        assert_eq!(return_url("/problems/25"), "/problems/25");
+        assert_eq!(return_url("page=2"), "/history?page=2");
+        for bad in [
+            "/problems/",
+            "/problems/1/x",
+            "/problems/1?x=1",
+            "/problems/-1",
+            "/problems/99999999999",
+            "//evil.com/problems/1",
+            "https://evil.com/problems/1",
+            "/settings",
+        ] {
+            assert!(return_url(bad).starts_with("/history"), "{bad}");
+        }
     }
 
     #[test]
@@ -2135,5 +2234,201 @@ mod tests {
         assert_eq!(v["problems"][0]["title"], "Two Sum");
         assert_eq!(v["settings"]["timezone"], "UTC");
         assert!(!v["patterns"].as_array().unwrap().is_empty());
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn problems_list_groups_and_filters(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let c = Client::new(pool, NOON).await;
+        let resp = c.get("/problems").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = body(resp).await;
+        let content = &html[html.find("<main").unwrap()..];
+        assert!(
+            content.contains("<details class=\"block group\" open>"),
+            "{html}"
+        );
+        assert!(content.contains("Arrays &#38; hashing"), "{html}");
+        assert!(
+            content.contains("задач 1 · Clean 100% · к повтору 1"),
+            "{html}"
+        );
+        assert!(content.contains("#1</span>"), "{html}");
+        assert!(
+            content.contains("href=\"/problems/1\">Two Sum</a>"),
+            "{html}"
+        );
+        assert!(content.contains("просрочено 32 дн"), "{html}");
+        assert!(!content.contains("Sorting"), "пустые группы скрыты");
+
+        let html = body(c.get("/problems?weak=1&sort=weak").await).await;
+        assert!(html.contains("Ничего не найдено"), "{html}");
+        assert!(html.contains("name=\"weak\" value=\"1\" checked"), "{html}");
+        let html = body(c.get("/problems?due=1&q=two").await).await;
+        assert!(
+            html.contains("Two Sum") && html.contains("показано 1"),
+            "{html}"
+        );
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn problem_card_shows_attempts_and_note(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        add_attempt(&pool, "2026-11-04", 40, "None").await; // Slow, prev 3 → 5
+        sqlx::query("UPDATE attempts SET note = E'hash map\\nO(n)' WHERE minutes = 10")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let c = Client::new(pool, NOON).await;
+        let resp = c.get("/problems/1").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = body(resp).await;
+        let content = &html[html.find("<main").unwrap()..];
+        assert!(content.contains("#1 Two Sum</h1>"), "{html}");
+        assert!(
+            content.contains(
+                "href=\"https://leetcode.com/problems/two-sum/\" target=\"_blank\" rel=\"noopener\""
+            ),
+            "{html}"
+        );
+        assert!(content.contains("<dd>5 дн</dd>"), "{html}");
+        assert!(content.contains("<dd>09.11.2026</dd>"), "{html}");
+        assert!(content.contains("Просрочено 27 дн"), "{html}");
+        assert!(content.contains("big-note\">hash map\nO(n)</p>"), "{html}");
+        assert!(content.find("01.11.2026").unwrap() < content.find("04.11.2026").unwrap());
+        assert!(content.contains("ret=/problems/1\">Изменить"), "{html}");
+        assert!(content.contains("action=\"/problems/1\""), "{html}");
+        assert!(content.contains("placeholder=\"two-sum\""), "{html}");
+        assert!(
+            content.contains("href=\"/attempts/new?problem=1\""),
+            "{html}"
+        );
+
+        for path in ["/problems/999", "/problems/0"] {
+            assert_eq!(c.get(path).await.status(), StatusCode::NOT_FOUND);
+        }
+        let resp = c.post("/problems/999", "title=x", false).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn problem_update_regrades_and_stores_slug(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        sqlx::query("UPDATE attempts SET minutes = 20")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let pattern = first_pattern(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/problems/1").await).await;
+        assert!(html.contains("grade clean\">Clean"), "{html}"); // 20 ≤ 25
+
+        let slug = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT slug FROM problems WHERE number = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let form = |difficulty: &str, slug: &str| {
+            format!("title=Two+Sum&difficulty={difficulty}&pattern_id={pattern}&slug={slug}")
+        };
+        let resp = c
+            .post("/problems/1", &form("Easy", "two-sum-x"), false)
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/problems/1");
+        assert_eq!(slug().await.as_deref(), Some("two-sum-x"));
+        let html = body(c.get("/problems/1").await).await;
+        assert!(html.contains("grade slow\">Slow"), "20 > 15: {html}");
+        assert!(!html.contains("grade clean\">Clean"), "{html}");
+        assert!(html.contains("leetcode.com/problems/two-sum-x/"), "{html}");
+        let json = body(c.get("/export.json").await).await;
+        assert!(json.contains("\"slug\": \"two-sum-x\""), "{json}");
+
+        let resp = c.post("/problems/1", &form("Easy", "+"), false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(slug().await, None);
+
+        let resp = c.post("/problems/1", &form("Hard", "a%2Fb"), false).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let html = body(resp).await;
+        assert!(html.contains("class=\"error\""), "{html}");
+        assert!(
+            html.contains("value=\"a/b\"") || html.contains("value=\"a&#47;b\""),
+            "{html}"
+        );
+        let hard: bool =
+            sqlx::query_scalar("SELECT difficulty = 'Hard' FROM problems WHERE number = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!hard, "при ошибке ничего не записано");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn new_form_is_prefilled_and_edit_returns_to_card(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        sqlx::query("UPDATE attempts SET note = 'idea'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let c = Client::new(pool.clone(), NOON).await;
+
+        let html = body(c.get("/attempts/new?problem=1").await).await;
+        assert!(
+            html.contains(
+                "name=\"problem\" required min=\"1\" step=\"1\" inputmode=\"numeric\" value=\"1\""
+            ),
+            "{html}"
+        );
+        assert!(html.contains("value=\"Two Sum\""), "{html}");
+        assert!(
+            html.contains("<option value=\"Medium\" selected>"),
+            "{html}"
+        );
+        assert!(html.contains("data-auto>idea</textarea>"), "{html}");
+
+        let id: i64 = sqlx::query_scalar("SELECT id FROM attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let html = body(c.get(&format!("/attempts/{id}/edit?ret=/problems/1")).await).await;
+        assert!(html.contains("← К задаче"), "{html}");
+        assert!(
+            html.contains("name=\"back\" value=\"/problems/1\"")
+                || html.contains("name=\"back\" value=\"&#47;problems&#47;1\""),
+            "{html}"
+        );
+        let resp = c
+            .post(
+                &format!("/attempts/{id}"),
+                "solved_on=2026-11-01&minutes=9&help=None&back=%2Fproblems%2F1",
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/problems/1");
+
+        // Названия на «Сегодня» и в истории ведут на карточку.
+        for path in ["/", "/history"] {
+            let html = body(c.get(path).await).await;
+            assert!(
+                html.contains("href=\"/problems/1\">Two Sum</a>"),
+                "{path}: {html}"
+            );
+        }
+        c.post("/attempts", "problem=1&minutes=5&help=None", false)
+            .await;
+        let html = body(c.get("/").await).await;
+        let done = &html[html.find("Сделано сегодня (1)").unwrap()..];
+        assert!(done.contains("href=\"/problems/1\">Two Sum</a>"), "{html}");
     }
 }

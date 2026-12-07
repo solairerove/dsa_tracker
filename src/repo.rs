@@ -213,12 +213,14 @@ pub struct ProblemInfo {
     pub difficulty: Difficulty,
     pub pattern_id: i32,
     pub pattern: String,
+    /// Заданный вручную; `None` — вычисляется из названия.
+    pub slug: Option<String>,
 }
 
 pub async fn get_problem(pool: &PgPool, number: i32) -> sqlx::Result<Option<ProblemInfo>> {
     let r = sqlx::query!(
         r#"SELECT p.number, p.title, p.difficulty AS "difficulty: DbDifficulty",
-                  p.pattern_id, pt.name AS pattern
+                  p.pattern_id, pt.name AS pattern, p.slug
            FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
            WHERE p.number = $1"#,
         number
@@ -231,7 +233,33 @@ pub async fn get_problem(pool: &PgPool, number: i32) -> sqlx::Result<Option<Prob
         difficulty: r.difficulty.into(),
         pattern_id: r.pattern_id,
         pattern: r.pattern,
+        slug: r.slug,
     }))
+}
+
+/// Редактируемые поля задачи (номер не меняется).
+#[derive(Debug, Clone)]
+pub struct ProblemEdit {
+    pub title: String,
+    pub difficulty: Difficulty,
+    pub pattern_id: i32,
+    pub slug: Option<String>,
+}
+
+/// `false`, если задачи нет.
+pub async fn update_problem(pool: &PgPool, number: i32, e: &ProblemEdit) -> sqlx::Result<bool> {
+    let r = sqlx::query!(
+        "UPDATE problems SET title = $2, difficulty = $3, pattern_id = $4, slug = $5
+         WHERE number = $1",
+        number,
+        e.title,
+        DbDifficulty::from(e.difficulty) as DbDifficulty,
+        e.pattern_id,
+        e.slug
+    )
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() > 0)
 }
 
 /// Последняя непустая заметка задачи (по `solved_on`, `id`).
@@ -395,6 +423,7 @@ pub struct ProblemDump {
     pub title: String,
     pub difficulty: &'static str,
     pub pattern_id: i32,
+    pub slug: Option<String>,
     pub created_at: String,
 }
 
@@ -473,7 +502,7 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
     .await?;
     let problems = sqlx::query!(
         r#"SELECT number, title, difficulty AS "difficulty: DbDifficulty", pattern_id,
-                  created_at::text AS "created_at!"
+                  slug, created_at::text AS "created_at!"
            FROM problems ORDER BY number"#
     )
     .fetch_all(&mut *tx)
@@ -488,6 +517,7 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
             DbDifficulty::Hard => "Hard",
         },
         pattern_id: r.pattern_id,
+        slug: r.slug,
         created_at: r.created_at,
     })
     .collect();
