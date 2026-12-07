@@ -66,11 +66,26 @@ cargo sqlx prepare               # обновить .sqlx/, закоммитит
 
 ## Бэкап
 
-Через [Railway CLI](https://docs.railway.com/guides/cli) и `pg_dump` (версия клиента не ниже
-версии сервера):
+### Простой бэкап — `/export.csv`
+
+«Настройки» → «Экспорт» (или <https://ваш-домен/export.csv>) отдаёт `dsa_tracker_YYYY-MM-DD.csv`
+в формате листа Log: его можно импортировать обратно («Настройки» → «Импорт», дубли
+пропускаются) и открыть в Google Sheets. Попытки, задачи и паттерны, которые в них
+встречаются, восстанавливаются без потерь; **настройки и паттерны без попыток — нет**.
+Полный снимок данных в JSON — `/export.json` (patterns, problems, attempts, settings).
+
+### Полный бэкап — `pg_dump` через Railway CLI
+
+Нужен [Railway CLI](https://docs.railway.com/guides/cli) и `pg_dump` не ниже версии сервера (17).
 
 ```sh
-railway login && railway link        # выбрать проект
+railway login && railway link        # выбрать проект и окружение
+railway connect Postgres             # psql-оболочка к базе, чтобы быстро посмотреть данные
+```
+
+Дамп — через публичный URL базы:
+
+```sh
 railway run --service Postgres -- sh -c 'pg_dump --format=custom "$DATABASE_PUBLIC_URL"' \
   > dsa_$(date +%F).dump
 ```
@@ -82,4 +97,18 @@ railway run --service Postgres -- sh -c \
   'docker run --rm postgres:17 pg_dump --format=custom "$DATABASE_PUBLIC_URL"' > dsa_$(date +%F).dump
 ```
 
-Восстановление: `pg_restore --clean --no-owner -d "$DATABASE_URL" dsa_YYYY-MM-DD.dump`.
+### Восстановление
+
+В пустую или существующую базу (`--clean` пересоздаёт объекты из дампа):
+
+```sh
+# локально (docker compose up -d --wait)
+pg_restore --clean --if-exists --no-owner -d postgres://dsa:dsa@localhost:5432/dsa dsa_YYYY-MM-DD.dump
+
+# в Railway
+railway run --service Postgres -- sh -c \
+  'pg_restore --clean --if-exists --no-owner -d "$DATABASE_PUBLIC_URL" dsa_YYYY-MM-DD.dump'
+```
+
+Из CSV: `docker compose up -d`, запустить приложение (миграции создадут схему и паттерны),
+«Настройки» → «Импорт» → выбрать `dsa_tracker_….csv`.

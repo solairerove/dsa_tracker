@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}История · DSA Tracker{% endblock %}
+{% block content %}
+<h1>История</h1>
+<form class="card filters" method="get" action="/history">
+  <label>Паттерн
+    <select name="pattern">
+      <option value="">Все</option>
+      {% for p in patterns %}
+      <option value="{{ p.name }}"{% if q.is_pattern(p.name) %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Сложность
+    <select name="difficulty">
+      <option value="">Все</option>
+      <option value="Easy"{% if q.is_diff("Easy") %} selected{% endif %}>Easy</option>
+      <option value="Medium"{% if q.is_diff("Medium") %} selected{% endif %}>Medium</option>
+      <option value="Hard"{% if q.is_diff("Hard") %} selected{% endif %}>Hard</option>
+    </select>
+  </label>
+  <label>Оценка
+    <select name="grade">
+      <option value="">Все</option>
+      <option value="Clean"{% if q.is_grade("Clean") %} selected{% endif %}>Clean</option>
+      <option value="Slow"{% if q.is_grade("Slow") %} selected{% endif %}>Slow</option>
+      <option value="Reset"{% if q.is_grade("Reset") %} selected{% endif %}>Reset</option>
+    </select>
+  </label>
+  <label>Поиск
+    <input type="search" name="q" value="{{ q.q }}" placeholder="Номер или название">
+  </label>
+  <label>С
+    <input type="date" name="from" value="{{ q.from }}">
+  </label>
+  <label>По
+    <input type="date" name="to" value="{{ q.to }}">
+  </label>
+  <div class="filter-actions">
+    <button type="submit">Применить</button>
+    <a href="/history">Сбросить</a>
+  </div>
+</form>
+{% for e in errors %}<p class="error" role="alert">{{ e }}</p>{% endfor %}
+<p class="summary">Найдено <b>{{ total }}</b> из {{ all }}{% if pages > 1 %} · стр. {{ page }} из {{ pages }}{% endif %}</p>
+{% if rows.is_empty() %}
+<p class="empty">Ничего не найдено.</p>
+{% else %}
+<ul class="rows">
+  {% for r in rows %}
+  <li class="row">
+    <div class="head">
+      <span class="num">#{{ r.number }}</span>
+      <span class="title">{{ r.title }}</span>
+      <span class="diff">{{ r.letter }}</span>
+      <span class="pat">{{ r.pattern }}</span>
+    </div>
+    <div class="meta hist-meta">
+      <span>{{ r.date }}</span>
+      <span>{{ r.minutes }} мин</span>
+      <span>{{ r.help }}</span>
+      <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
+      <span>→ {{ r.interval }} дн</span>
+    </div>
+    {% if !r.note.is_empty() %}
+    <details class="hist-note">
+      <summary>{{ r.note_short }}</summary>
+      <p>{{ r.note }}</p>
+    </details>
+    {% endif %}
+    <div class="hist-actions">
+      <a href="{{ r.edit_url }}">Изменить</a>
+      <form method="post" action="/attempts/{{ r.id }}/delete" hx-post="/attempts/{{ r.id }}/delete" hx-confirm="{{ r.confirm }}">
+        <input type="hidden" name="back" value="{{ back }}">
+        <button type="submit" class="link danger">Удалить</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if prev_url.is_some() || next_url.is_some() %}
+<nav class="pager">
+  {% if let Some(u) = prev_url %}<a href="{{ u }}">← Новее</a>{% else %}<span></span>{% endif %}
+  {% if let Some(u) = next_url %}<a href="{{ u }}">Старше →</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

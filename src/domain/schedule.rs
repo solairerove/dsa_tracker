@@ -62,7 +62,8 @@ impl Default for ScheduleSettings {
 }
 
 impl ScheduleSettings {
-    fn limit(&self, difficulty: Difficulty) -> i32 {
+    /// Лимит времени (минуты) для сложности.
+    pub fn limit(&self, difficulty: Difficulty) -> i32 {
         match difficulty {
             Difficulty::Easy => self.limit_easy,
             Difficulty::Medium => self.limit_medium,
@@ -486,5 +487,34 @@ mod tests {
         assert_eq!(st(1), Status::Soon);
         assert_eq!(st(soon.into()), Status::Soon);
         assert_eq!(st(i64::from(soon) + 1), Status::Scheduled);
+    }
+
+    #[test]
+    fn changing_help_of_earlier_attempt_recomputes_later_intervals() {
+        use time::macros::date;
+        let st = ScheduleSettings::default();
+        let mut a = vec![
+            AttemptInput {
+                solved_on: date!(2026 - 11 - 01),
+                minutes: 10,
+                help: Help::None,
+            },
+            AttemptInput {
+                solved_on: date!(2026 - 11 - 04),
+                minutes: 10,
+                help: Help::None,
+            },
+        ];
+        let before: Vec<_> = schedule(&a, Difficulty::Medium, &st)
+            .iter()
+            .map(|s| s.interval)
+            .collect();
+        assert_eq!(before, [3, 11]);
+        a[0].help = Help::Solution;
+        let after: Vec<_> = schedule(&a, Difficulty::Medium, &st)
+            .iter()
+            .map(|s| s.interval)
+            .collect();
+        assert_eq!(after, [2, 7]);
     }
 }

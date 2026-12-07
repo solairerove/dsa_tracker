@@ -443,6 +443,8 @@ dependencies = [
  "http-body-util",
  "jiff",
  "serde",
+ "serde_json",
+ "serde_urlencoded",
  "sqlx",
  "subtle",
  "time",

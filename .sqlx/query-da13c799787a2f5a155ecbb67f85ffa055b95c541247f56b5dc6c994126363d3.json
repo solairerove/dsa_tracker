@@ -1,0 +1,80 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT number, title, difficulty AS \"difficulty: DbDifficulty\", pattern_id,\n                  created_at::text AS \"created_at!\"\n           FROM problems ORDER BY number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "difficulty: DbDifficulty",
+        "type_info": {
+          "Custom": {
+            "name": "difficulty",
+            "kind": {
+              "Enum": [
+                "Easy",
+                "Medium",
+                "Hard"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "difficulty"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "pattern_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "pattern_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "da13c799787a2f5a155ecbb67f85ffa055b95c541247f56b5dc6c994126363d3"
+}

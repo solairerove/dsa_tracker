@@ -48,7 +48,7 @@ fn field<'a>(rec: &'a csv::StringRecord, i: usize, name: &str) -> Result<&'a str
         .ok_or_else(|| anyhow!("нет колонки {name} (индекс {i})"))
 }
 
-fn parse_difficulty(s: &str) -> Result<Difficulty> {
+pub fn parse_difficulty(s: &str) -> Result<Difficulty> {
     match s {
         "Easy" => Ok(Difficulty::Easy),
         "Medium" => Ok(Difficulty::Medium),
@@ -57,7 +57,7 @@ fn parse_difficulty(s: &str) -> Result<Difficulty> {
     }
 }
 
-fn parse_help(s: &str) -> Result<Help> {
+pub fn parse_help(s: &str) -> Result<Help> {
     match s {
         "None" => Ok(Help::None),
         "Notes" => Ok(Help::Notes),
@@ -66,12 +66,28 @@ fn parse_help(s: &str) -> Result<Help> {
     }
 }
 
-fn parse_grade(s: &str) -> Result<Grade> {
+pub fn parse_grade(s: &str) -> Result<Grade> {
     match s {
         "Clean" => Ok(Grade::Clean),
         "Slow" => Ok(Grade::Slow),
         "Reset" => Ok(Grade::Reset),
         _ => bail!("неизвестная оценка {s:?}"),
+    }
+}
+
+pub fn difficulty_name(d: Difficulty) -> &'static str {
+    match d {
+        Difficulty::Easy => "Easy",
+        Difficulty::Medium => "Medium",
+        Difficulty::Hard => "Hard",
+    }
+}
+
+pub fn help_name(h: Help) -> &'static str {
+    match h {
+        Help::None => "None",
+        Help::Notes => "Notes",
+        Help::Solution => "Solution",
     }
 }
 

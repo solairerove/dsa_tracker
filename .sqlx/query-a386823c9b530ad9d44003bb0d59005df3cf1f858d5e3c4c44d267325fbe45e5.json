@@ -1,0 +1,99 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, problem, solved_on::text AS \"solved_on!\", minutes,\n                  help AS \"help: DbHelp\", note, created_at::text AS \"created_at!\"\n           FROM attempts ORDER BY solved_on, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "problem",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "problem"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "solved_on!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "minutes",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "minutes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "help: DbHelp",
+        "type_info": {
+          "Custom": {
+            "name": "help_kind",
+            "kind": {
+              "Enum": [
+                "None",
+                "Notes",
+                "Solution"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "help"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "a386823c9b530ad9d44003bb0d59005df3cf1f858d5e3c4c44d267325fbe45e5"
+}

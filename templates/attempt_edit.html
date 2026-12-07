@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Правка попытки · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Правка попытки</h1>
+<p class="summary">#{{ number }} {{ title }}</p>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form class="card newform" method="post" action="/attempts/{{ id }}">
+  <input type="hidden" name="back" value="{{ form.back }}">
+  <label>Дата
+    <input type="date" name="solved_on" required value="{{ form.solved_on }}">
+  </label>
+  <label>Минуты
+    <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" value="{{ form.minutes }}">
+  </label>
+  <label>Помощь
+    <select name="help" required>
+      <option value="None"{% if form.help_is("None") %} selected{% endif %}>Сам</option>
+      <option value="Notes"{% if form.help_is("Notes") %} selected{% endif %}>По заметкам</option>
+      <option value="Solution"{% if form.help_is("Solution") %} selected{% endif %}>Подсмотрел</option>
+    </select>
+  </label>
+  <label>Заметка
+    <textarea name="note" rows="4">{{ form.note }}</textarea>
+  </label>
+  <div class="actions big">
+    <button type="submit" class="res clean">Сохранить</button>
+  </div>
+</form>
+<p><a href="{{ cancel_url }}">← К истории</a></p>
+{% endblock %}

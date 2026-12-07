@@ -1,5 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Настройки · DSA Tracker{% endblock %}
+{% block title %}Настройки · DSA Tracker<section class="card">
+  <h2>Экспорт</h2>
+  <p>
+    <a href="/export.csv" download>Скачать CSV</a> — формат листа Log, импортируется обратно.<br>
+    <a href="/export.json" download>Скачать JSON</a> — паттерны, задачи, попытки и настройки целиком.
+  </p>
+</section>
+{% endblock %}
 {% block content %}
 <h1>Настройки</h1>
 <section class="card">

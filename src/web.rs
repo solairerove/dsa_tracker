@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use askama::Template;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -13,13 +14,16 @@ use base64::engine::general_purpose::STANDARD as B64;
 use sqlx::PgPool;
 
 use crate::auth::{self, LoginLimiter};
+use dsa_tracker::csv_log::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::clock::today_in;
-use dsa_tracker::domain::queue::{TodayView, build_today, grade_name};
+use dsa_tracker::domain::queue::{TodayView, build_today, grade_css, grade_name};
 use dsa_tracker::domain::schedule::{Difficulty, Grade, Help};
+use dsa_tracker::export;
+use dsa_tracker::history::{self, HistoryEntry, HistoryFilter, PAGE_SIZE};
 use dsa_tracker::import::{self, ImportError, ImportPlan};
 use dsa_tracker::repo::{
-    self, AppSettings, NewAttempt, NewProblem, PatternRow, ProblemState, load_problem_states,
-    load_settings,
+    self, AppSettings, AttemptEdit, NewAttempt, NewProblem, PatternRow, ProblemState,
+    load_problem_states, load_settings,
 };
 use time::Date;
 use time::macros::format_description;
@@ -79,7 +83,11 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(today))
         .route("/attempts", post(post_attempt))
         .route("/attempts/new", get(attempt_new))
+        .route("/attempts/{id}", post(update_attempt))
+        .route("/attempts/{id}/edit", get(attempt_edit))
         .route("/attempts/{id}/delete", post(delete_attempt))
+        .route("/export.csv", get(export_csv))
+        .route("/export.json", get(export_json))
         .route("/api/problems/{n}", get(api_problem))
         .route("/history", get(history))
         .route("/problems", get(problems))
@@ -470,15 +478,31 @@ async fn post_attempt(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct DeleteForm {
+    /// Есть только у форм истории: query истории для возврата.
+    back: Option<String>,
+}
+
 async fn delete_attempt(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
+    body: Bytes,
 ) -> Response {
+    let form: DeleteForm = serde_urlencoded::from_bytes(&body).unwrap_or_default();
     let deleted = match repo::delete_attempt(&state.pool, id).await {
         Ok(d) => d,
         Err(e) => return internal(&e.to_string()),
     };
+    if let Some(back) = form.back {
+        let url = history_url(&back);
+        if is_htmx(&headers) {
+            return ([("hx-redirect", url)], StatusCode::OK).into_response();
+        }
+        return Redirect::to(&url).into_response();
+    }
     if !is_htmx(&headers) {
         return Redirect::to("/").into_response();
     }
@@ -524,11 +548,418 @@ async fn api_problem(State(state): State<AppState>, Path(n): Path<i32>) -> Respo
     }
 }
 
-async fn history() -> Response {
-    render(StubPage {
+/// Фильтры и страница истории в query. Всё строками: пустое значение = «не задано».
+#[derive(serde::Deserialize, serde::Serialize, Default, Clone)]
+#[serde(default)]
+struct HistoryQuery {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pattern: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    difficulty: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    grade: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    to: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    q: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    page: String,
+}
+
+impl HistoryQuery {
+    /// Разбор фильтров; некорректные значения игнорируются, причины — в списке ошибок.
+    fn filter(&self) -> (HistoryFilter, Vec<String>) {
+        let mut errors = Vec::new();
+        let mut date = |name: &str, s: &str| -> Option<Date> {
+            let s = s.trim();
+            if s.is_empty() {
+                return None;
+            }
+            Date::parse(s, DATE_FORMAT)
+                .map_err(|_| errors.push(format!("Дата «{name}» — в формате ГГГГ-ММ-ДД")))
+                .ok()
+        };
+        let from = date("с", &self.from);
+        let to = date("по", &self.to);
+        let difficulty = match self.difficulty.as_str() {
+            "" => None,
+            d => parse_difficulty(d).ok(),
+        };
+        let grade = match self.grade.as_str() {
+            "" => None,
+            g => parse_grade(g).ok(),
+        };
+        let filter = HistoryFilter {
+            pattern: Some(self.pattern.clone()).filter(|p| !p.is_empty()),
+            difficulty,
+            grade,
+            from,
+            to,
+            q: self.q.clone(),
+        };
+        (filter, errors)
+    }
+
+    fn page_no(&self) -> usize {
+        self.page.trim().parse().unwrap_or(1)
+    }
+
+    /// Query без страницы — для ссылок пагинации.
+    fn filters_qs(&self) -> String {
+        Self {
+            page: String::new(),
+            ..self.clone()
+        }
+        .qs()
+    }
+
+    fn qs(&self) -> String {
+        serde_urlencoded::to_string(self).unwrap_or_default()
+    }
+
+    fn is_diff(&self, v: &str) -> bool {
+        self.difficulty == v
+    }
+    fn is_grade(&self, v: &str) -> bool {
+        self.grade == v
+    }
+    fn is_pattern(&self, v: &str) -> bool {
+        self.pattern == v
+    }
+}
+
+/// `/history?<query>`; query пересобирается через `HistoryQuery`, чужие параметры отбрасываются.
+fn history_url(back: &str) -> String {
+    let qs = serde_urlencoded::from_str::<HistoryQuery>(back)
+        .map(|q| q.qs())
+        .unwrap_or_default();
+    if qs.is_empty() {
+        "/history".into()
+    } else {
+        format!("/history?{qs}")
+    }
+}
+
+const NOTE_PREVIEW: usize = 60;
+
+struct HistRow {
+    id: i64,
+    date: String,
+    number: i32,
+    title: String,
+    letter: &'static str,
+    pattern: String,
+    minutes: i32,
+    help: &'static str,
+    grade: &'static str,
+    grade_css: &'static str,
+    interval: i32,
+    note: String,
+    note_short: String,
+    edit_url: String,
+    confirm: String,
+}
+
+impl HistRow {
+    fn new(e: &HistoryEntry, is_last_attempt: bool, back: &str) -> Self {
+        let date = export::format_date(e.date);
+        let mut confirm = format!("Удалить попытку {date} по задаче #{}?", e.number);
+        if is_last_attempt {
+            confirm.push_str(" Это последняя попытка — задача тоже удалится.");
+        }
+        let note = e.note.clone().unwrap_or_default();
+        Self {
+            id: e.attempt_id,
+            date,
+            number: e.number,
+            title: e.title.clone(),
+            letter: match e.difficulty {
+                Difficulty::Easy => "E",
+                Difficulty::Medium => "M",
+                Difficulty::Hard => "H",
+            },
+            pattern: e.pattern.clone(),
+            minutes: e.minutes,
+            help: help_name(e.help),
+            grade: grade_name(e.grade),
+            grade_css: grade_css(e.grade),
+            interval: e.interval,
+            note_short: history::truncate_note(&note, NOTE_PREVIEW),
+            note,
+            edit_url: if back.is_empty() {
+                format!("/attempts/{}/edit", e.attempt_id)
+            } else {
+                format!("/attempts/{}/edit?{back}", e.attempt_id)
+            },
+            confirm,
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "history.html")]
+struct HistoryPage {
+    active: &'static str,
+    q: HistoryQuery,
+    errors: Vec<String>,
+    patterns: Vec<PatternRow>,
+    rows: Vec<HistRow>,
+    total: usize,
+    all: usize,
+    page: usize,
+    pages: usize,
+    /// query текущей страницы (фильтры + страница) — для возврата после правки/удаления.
+    back: String,
+    prev_url: Option<String>,
+    next_url: Option<String>,
+}
+
+async fn history(State(state): State<AppState>, Query(q): Query<HistoryQuery>) -> Response {
+    match history_page(&state, q).await {
+        Ok(page) => render(page),
+        Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
+    }
+}
+
+async fn history_page(state: &AppState, q: HistoryQuery) -> Result<HistoryPage, Fail> {
+    let settings = load_settings(&state.pool).await?;
+    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let patterns = repo::list_patterns(&state.pool).await?;
+    let (filter, errors) = q.filter();
+
+    let mut entries = history::flatten(&states);
+    entries.reverse(); // новые сверху: (дата, id) по убыванию
+    let all = entries.len();
+    let found = history::filter(&entries, &filter);
+    let page = history::paginate(found.len(), q.page_no(), PAGE_SIZE);
+
+    let q = HistoryQuery {
+        page: if page.page > 1 {
+            page.page.to_string()
+        } else {
+            String::new()
+        },
+        ..q
+    };
+    let back = q.qs();
+    let filters = q.filters_qs();
+    let link = |n: usize| {
+        let mut parts = Vec::new();
+        if !filters.is_empty() {
+            parts.push(filters.clone());
+        }
+        if n > 1 {
+            parts.push(format!("page={n}"));
+        }
+        if parts.is_empty() {
+            "/history".to_owned()
+        } else {
+            format!("/history?{}", parts.join("&"))
+        }
+    };
+    let attempts_per_problem: std::collections::HashMap<i32, usize> = states
+        .iter()
+        .map(|p| (p.number, p.attempts.len()))
+        .collect();
+    let rows = found[page.range.clone()]
+        .iter()
+        .map(|e| {
+            let last = attempts_per_problem.get(&e.number) == Some(&1);
+            HistRow::new(e, last, &back)
+        })
+        .collect();
+    Ok(HistoryPage {
         active: "history",
-        title: "История",
+        total: found.len(),
+        all,
+        pages: page.pages,
+        prev_url: (page.page > 1).then(|| link(page.page - 1)),
+        next_url: (page.page < page.pages).then(|| link(page.page + 1)),
+        page: page.page,
+        q,
+        errors,
+        patterns,
+        rows,
+        back,
     })
+}
+
+/// Поля формы правки попытки.
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(default)]
+struct EditForm {
+    minutes: String,
+    help: String,
+    note: String,
+    solved_on: String,
+    /// query истории для возврата.
+    back: String,
+}
+
+impl EditForm {
+    fn help_is(&self, v: &str) -> bool {
+        self.help == v
+    }
+}
+
+#[derive(Template)]
+#[template(path = "attempt_edit.html")]
+struct AttemptEditPage {
+    active: &'static str,
+    id: i64,
+    number: i32,
+    title: String,
+    form: EditForm,
+    error: Option<String>,
+    cancel_url: String,
+}
+
+fn render_edit(
+    id: i64,
+    number: i32,
+    title: String,
+    form: EditForm,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let cancel_url = history_url(&form.back);
+    let mut resp = render(AttemptEditPage {
+        active: "history",
+        id,
+        number,
+        title,
+        form,
+        error,
+        cancel_url,
+    });
+    *resp.status_mut() = status;
+    resp
+}
+
+async fn attempt_edit(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<HistoryQuery>,
+) -> Response {
+    let a = match repo::get_attempt(&state.pool, id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return (StatusCode::NOT_FOUND, "Попытка не найдена").into_response(),
+        Err(e) => return internal(&e.to_string()),
+    };
+    let form = EditForm {
+        minutes: a.minutes.to_string(),
+        help: help_name(a.help).to_owned(),
+        note: a.note.unwrap_or_default(),
+        solved_on: a.solved_on.to_string(),
+        back: q.qs(),
+    };
+    render_edit(a.id, a.problem, a.title, form, None, StatusCode::OK)
+}
+
+async fn update_attempt(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Form(form): Form<EditForm>,
+) -> Response {
+    let a = match repo::get_attempt(&state.pool, id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return (StatusCode::NOT_FOUND, "Попытка не найдена").into_response(),
+        Err(e) => return internal(&e.to_string()),
+    };
+    let settings = match load_settings(&state.pool).await {
+        Ok(s) => s,
+        Err(e) => return internal(&e.to_string()),
+    };
+    let today = match state.today(&settings) {
+        Ok(t) => t,
+        Err(e) => return internal(&e),
+    };
+    // та же валидация и нормализация заметки, что при создании
+    let parsed = parse_attempt(
+        &AttemptForm {
+            problem: a.problem.to_string(),
+            minutes: form.minutes.clone(),
+            help: form.help.clone(),
+            note: form.note.clone(),
+            solved_on: form.solved_on.clone(),
+            ..Default::default()
+        },
+        today,
+    );
+    let p = match parsed {
+        Ok(p) => p,
+        Err(msg) => {
+            return render_edit(
+                a.id,
+                a.problem,
+                a.title,
+                form,
+                Some(msg),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            );
+        }
+    };
+    let edit = AttemptEdit {
+        solved_on: p.solved_on,
+        minutes: p.minutes,
+        help: p.help,
+        note: p.note,
+    };
+    match repo::update_attempt(&state.pool, id, &edit).await {
+        Ok(true) => Redirect::to(&history_url(&form.back)).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, "Попытка не найдена").into_response(),
+        Err(e) => internal(&e.to_string()),
+    }
+}
+
+fn attachment(content_type: &'static str, filename: &str, body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn export_csv(State(state): State<AppState>) -> Response {
+    let result: Result<Response, Fail> = async {
+        let settings = load_settings(&state.pool).await?;
+        let today = state.today(&settings)?;
+        let states = load_problem_states(&state.pool, &settings.schedule).await?;
+        let body = export::export_csv(&states, &settings.schedule)
+            .map_err(|e| Fail::Internal(e.to_string()))?;
+        Ok(attachment(
+            "text/csv; charset=utf-8",
+            &export::filename(today, "csv"),
+            body,
+        ))
+    }
+    .await;
+    result.unwrap_or_else(|(Fail::Invalid(m) | Fail::Internal(m))| internal(&m))
+}
+
+async fn export_json(State(state): State<AppState>) -> Response {
+    let result: Result<Response, Fail> = async {
+        let settings = load_settings(&state.pool).await?;
+        let today = state.today(&settings)?;
+        let dump = repo::load_dump(&state.pool).await?;
+        let body = serde_json::to_vec_pretty(&dump).map_err(|e| Fail::Internal(e.to_string()))?;
+        Ok(attachment(
+            "application/json; charset=utf-8",
+            &export::filename(today, "json"),
+            body,
+        ))
+    }
+    .await;
+    result.unwrap_or_else(|(Fail::Invalid(m) | Fail::Internal(m))| internal(&m))
 }
 
 async fn problems() -> Response {
@@ -707,6 +1138,9 @@ mod tests {
             "/problems",
             "/settings",
             "/attempts/new",
+            "/attempts/1/edit",
+            "/export.csv",
+            "/export.json",
             "/api/problems/1",
         ] {
             let resp = app()
@@ -732,7 +1166,7 @@ mod tests {
 
     #[tokio::test]
     async fn attempt_posts_require_login() {
-        for path in ["/attempts", "/attempts/1/delete"] {
+        for path in ["/attempts", "/attempts/1", "/attempts/1/delete"] {
             let resp = app()
                 .oneshot(Request::post(path).body(Body::empty()).unwrap())
                 .await
@@ -915,7 +1349,7 @@ mod tests {
         let resp = app
             .clone()
             .oneshot(
-                Request::get("/history")
+                Request::get("/problems") // заглушка без БД
                     .header(header::COOKIE, &cookie)
                     .body(Body::empty())
                     .unwrap(),
@@ -994,6 +1428,79 @@ mod tests {
         assert_eq!(resp.headers()[header::LOCATION], "/login");
         let set_cookie = resp.headers()[header::SET_COOKIE].to_str().unwrap();
         assert!(set_cookie.starts_with("session=;"), "{set_cookie}");
+    }
+
+    #[test]
+    fn history_url_keeps_only_known_params() {
+        assert_eq!(history_url(""), "/history");
+        assert_eq!(history_url("evil=http%3A%2F%2Fx"), "/history");
+        assert_eq!(
+            history_url("pattern=Two+pointers&page=3&evil=1"),
+            "/history?pattern=Two+pointers&page=3"
+        );
+        // ссылка не может уйти на чужой хост
+        assert!(history_url("//evil.com").starts_with("/history"));
+    }
+
+    #[test]
+    fn history_query_parses_filters_and_reports_bad_dates() {
+        let q = HistoryQuery {
+            pattern: "Arrays".into(),
+            difficulty: "Hard".into(),
+            grade: "Slow".into(),
+            from: "2026-08-01".into(),
+            to: "31.08.2026".into(),
+            q: "14".into(),
+            ..Default::default()
+        };
+        let (f, errors) = q.filter();
+        assert_eq!(f.pattern.as_deref(), Some("Arrays"));
+        assert_eq!(f.difficulty, Some(Difficulty::Hard));
+        assert_eq!(f.grade, Some(Grade::Slow));
+        assert_eq!(f.from, Some(time::macros::date!(2026 - 08 - 01)));
+        assert_eq!(f.to, None);
+        assert_eq!(errors.len(), 1);
+        let (f, errors) = HistoryQuery::default().filter();
+        assert_eq!(f, HistoryFilter::default());
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn history_query_roundtrip_skips_empty() {
+        let q = HistoryQuery {
+            q: "a b&c".into(),
+            page: "2".into(),
+            ..Default::default()
+        };
+        assert_eq!(q.qs(), "q=a+b%26c&page=2");
+        assert_eq!(q.filters_qs(), "q=a+b%26c");
+        assert_eq!(HistoryQuery::default().qs(), "");
+    }
+
+    #[test]
+    fn hist_row_warns_when_last_attempt() {
+        let e = HistoryEntry {
+            attempt_id: 5,
+            date: time::macros::date!(2026 - 08 - 03),
+            number: 7,
+            title: "T".into(),
+            difficulty: Difficulty::Hard,
+            pattern: "P".into(),
+            minutes: 1,
+            help: Help::None,
+            note: Some("x".repeat(100)),
+            attempt_no: 1,
+            grade: Grade::Clean,
+            prev: 0,
+            interval: 3,
+            due: time::macros::date!(2026 - 08 - 06),
+        };
+        let r = HistRow::new(&e, true, "page=2");
+        assert!(r.confirm.contains("задача тоже удалится"), "{}", r.confirm);
+        assert!(!HistRow::new(&e, false, "").confirm.contains("задача"));
+        assert_eq!(r.edit_url, "/attempts/5/edit?page=2");
+        assert_eq!(r.note_short.chars().count(), NOTE_PREVIEW + 1);
+        assert_eq!(r.letter, "H");
     }
 
     // --- Тесты с БД: docker compose up -d && cargo test -- --include-ignored ---
@@ -1406,5 +1913,211 @@ mod tests {
         let deferred = html.find("Переносится на завтра").unwrap();
         assert!(html.find("Task 9<").unwrap() > deferred);
         assert!(html.find("Task 8<").unwrap() < deferred);
+    }
+    async fn add_attempt(pool: &PgPool, date: &str, minutes: i32, help: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO attempts (problem, solved_on, minutes, help)
+             VALUES (1, $1::date, $2, $3::help_kind) RETURNING id",
+        )
+        .bind(date)
+        .bind(minutes)
+        .bind(help)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn edit_attempt_recomputes_schedule(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await; // попытка 1: 2026-11-01, 10 мин, None → интервал 3
+        add_attempt(&pool, "2026-11-04", 10, "None").await; // prev 3 → round(10.5) = 11
+        let first: i64 = sqlx::query_scalar("SELECT min(id) FROM attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let c = Client::new(pool.clone(), NOON).await;
+
+        let html = body(c.get("/history").await).await;
+        assert!(html.contains("→ 11 дн"), "{html}");
+
+        // GET формы правки подставляет текущие значения
+        let html = body(c.get(&format!("/attempts/{first}/edit?page=1")).await).await;
+        assert!(html.contains("value=\"2026-11-01\""), "{html}");
+
+        // help None → Solution: первая попытка Reset (2), вторая round(2 * 3.5) = 7
+        let resp = c
+            .post(
+                &format!("/attempts/{first}"),
+                "solved_on=2026-11-01&minutes=10&help=Solution&note=r%0D%0An&back=q%3D%26pattern%3DArrays",
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/history?pattern=Arrays");
+        let html = body(c.get("/history").await).await;
+        assert!(html.contains("→ 7 дн"), "{html}");
+        assert!(!html.contains("→ 11 дн"), "{html}");
+        let note: Option<String> = sqlx::query_scalar("SELECT note FROM attempts WHERE id = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(note.as_deref(), Some("r\nn"), "CRLF → LF, как при создании");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn edit_attempt_validates_and_404s(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let c = Client::new(pool.clone(), NOON).await;
+        let resp = c
+            .post(
+                &format!("/attempts/{id}"),
+                "solved_on=2026-11-01&minutes=-3&help=None",
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body(resp).await.contains("Минуты"));
+        let minutes: i32 = sqlx::query_scalar("SELECT minutes FROM attempts WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(minutes, 10);
+        let resp = c
+            .post(
+                "/attempts/99999",
+                "solved_on=2026-11-01&minutes=1&help=None",
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            c.get("/attempts/99999/edit").await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn history_lists_newest_first_and_filters(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        add_attempt(&pool, "2026-11-04", 40, "None").await; // Slow
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/history").await).await;
+        assert!(html.contains("Найдено <b>2</b> из 2"), "{html}");
+        assert!(html.find("04.11.2026").unwrap() < html.find("01.11.2026").unwrap());
+
+        let html = body(c.get("/history?grade=Slow").await).await;
+        assert!(html.contains("Найдено <b>1</b> из 2"), "{html}");
+        assert!(html.contains("04.11.2026") && !html.contains("01.11.2026"));
+        assert!(
+            html.contains("<option value=\"Slow\" selected>"),
+            "значения сохраняются"
+        );
+
+        let html = body(c.get("/history?q=14").await).await;
+        assert!(html.contains("Найдено <b>0</b>"), "{html}");
+        let html = body(c.get("/history?q=1").await).await;
+        assert!(html.contains("Найдено <b>2</b>"), "{html}");
+        let html = body(c.get("/history?from=2026-11-02&to=bad").await).await;
+        assert!(html.contains("формате ГГГГ-ММ-ДД"), "{html}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn history_paginates_by_50(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        sqlx::query(
+            "INSERT INTO attempts (problem, solved_on, minutes, help)
+             SELECT 1, DATE '2026-01-01' + g, 5, 'None' FROM generate_series(1, 59) g",
+        )
+        .execute(&pool)
+        .await
+        .unwrap(); // всего 60
+        let c = Client::new(pool.clone(), NOON).await;
+        let p1 = body(c.get("/history").await).await;
+        assert!(p1.contains("стр. 1 из 2"), "{p1}");
+        assert_eq!(p1.matches("<li class=\"row\">").count(), 50);
+        assert!(p1.contains("Старше →") && !p1.contains("← Новее"));
+        let p2 = body(c.get("/history?page=2").await).await;
+        assert_eq!(p2.matches("<li class=\"row\">").count(), 10);
+        assert!(p2.contains("← Новее") && !p2.contains("Старше →"));
+        let p9 = body(c.get("/history?page=99").await).await;
+        assert!(p9.contains("стр. 2 из 2"), "страница зажимается");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn history_delete_warns_on_last_attempt_and_returns_to_history(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/history").await).await;
+        assert!(html.contains("задача тоже удалится"), "{html}");
+
+        let second = add_attempt(&pool, "2026-11-04", 5, "None").await;
+        let html = body(c.get("/history").await).await;
+        assert!(!html.contains("задача тоже удалится"), "{html}");
+
+        let resp = c
+            .post(
+                &format!("/attempts/{second}/delete"),
+                "back=grade%3DClean",
+                true,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["hx-redirect"], "/history?grade=Clean");
+        assert_eq!(count(&pool, "attempts").await, 1);
+
+        let resp = c.post("/attempts/1/delete", "back=", false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let id: Option<i64> = sqlx::query_scalar("SELECT min(id) FROM attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(id.is_none() || count(&pool, "problems").await == 1);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn exports_are_attachments(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let resp = c.get("/export.csv").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"dsa_tracker_2026-12-06.csv\""
+        );
+        let csv = body(resp).await;
+        assert!(
+            csv.starts_with("Date,#,Problem,Level,Pattern,\"Time, min\",Help,"),
+            "{csv}"
+        );
+        assert!(csv.contains("01.11.2026,1,Two Sum,Medium,"), "{csv}");
+
+        let resp = c.get("/export.json").await;
+        assert_eq!(
+            resp.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"dsa_tracker_2026-12-06.json\""
+        );
+        let v: serde_json::Value = serde_json::from_str(&body(resp).await).unwrap();
+        assert_eq!(v["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(v["problems"][0]["title"], "Two Sum");
+        assert_eq!(v["settings"]["timezone"], "UTC");
+        assert!(!v["patterns"].as_array().unwrap().is_empty());
     }
 }

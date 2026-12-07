@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE attempts SET solved_on = $2, minutes = $3, help = $4, note = $5 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Date",
+        "Int4",
+        {
+          "Custom": {
+            "name": "help_kind",
+            "kind": {
+              "Enum": [
+                "None",
+                "Notes",
+                "Solution"
+              ]
+            }
+          }
+        },
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae8547655f144f0cec79d0a3852e2c6fd0c3e4595768fdfeb2fdde5e70f099a0"
+}

@@ -73,7 +73,10 @@ pub struct AppSettings {
     pub timezone: String,
 }
 
-pub async fn load_settings(pool: &PgPool) -> sqlx::Result<AppSettings> {
+pub async fn load_settings<'e, E>(db: E) -> sqlx::Result<AppSettings>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let r = sqlx::query!(
         r#"SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,
                   max_interval,
@@ -83,7 +86,7 @@ pub async fn load_settings(pool: &PgPool) -> sqlx::Result<AppSettings> {
                   max_repeats_per_day, new_per_day, soon_days, goal_total, timezone
            FROM settings WHERE id = 1"#
     )
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?;
     Ok(AppSettings {
         schedule: ScheduleSettings {
@@ -320,4 +323,202 @@ pub async fn delete_attempt(pool: &PgPool, id: i64) -> sqlx::Result<bool> {
     .await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Попытка с названием задачи — для формы правки.
+#[derive(Debug, Clone)]
+pub struct AttemptDetail {
+    pub id: i64,
+    pub problem: i32,
+    pub title: String,
+    pub solved_on: Date,
+    pub minutes: i32,
+    pub help: Help,
+    pub note: Option<String>,
+}
+
+pub async fn get_attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<AttemptDetail>> {
+    let r = sqlx::query!(
+        r#"SELECT a.id, a.problem, p.title, a.solved_on, a.minutes,
+                  a.help AS "help: DbHelp", a.note
+           FROM attempts a JOIN problems p ON p.number = a.problem
+           WHERE a.id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(r.map(|r| AttemptDetail {
+        id: r.id,
+        problem: r.problem,
+        title: r.title,
+        solved_on: r.solved_on,
+        minutes: r.minutes,
+        help: r.help.into(),
+        note: r.note,
+    }))
+}
+
+/// Редактируемые поля попытки (задача не меняется).
+#[derive(Debug, Clone)]
+pub struct AttemptEdit {
+    pub solved_on: Date,
+    pub minutes: i32,
+    pub help: Help,
+    pub note: Option<String>,
+}
+
+/// `false`, если попытки нет.
+pub async fn update_attempt(pool: &PgPool, id: i64, e: &AttemptEdit) -> sqlx::Result<bool> {
+    let r = sqlx::query!(
+        "UPDATE attempts SET solved_on = $2, minutes = $3, help = $4, note = $5 WHERE id = $1",
+        id,
+        e.solved_on,
+        e.minutes,
+        DbHelp::from(e.help) as DbHelp,
+        e.note
+    )
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct PatternDump {
+    pub id: i32,
+    pub name: String,
+    pub sort_order: i32,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ProblemDump {
+    pub number: i32,
+    pub title: String,
+    pub difficulty: &'static str,
+    pub pattern_id: i32,
+    pub created_at: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct AttemptDump {
+    pub id: i64,
+    pub problem: i32,
+    /// `YYYY-MM-DD`.
+    pub solved_on: String,
+    pub minutes: i32,
+    pub help: &'static str,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SettingsDump {
+    pub limit_easy: i32,
+    pub limit_medium: i32,
+    pub limit_hard: i32,
+    pub min_interval: i32,
+    pub reset_interval: i32,
+    pub clean_multiplier: f64,
+    pub max_interval: i32,
+    pub slow_multiplier: f64,
+    pub notes_divider: f64,
+    pub max_repeats_per_day: i32,
+    pub new_per_day: i32,
+    pub soon_days: i32,
+    pub goal_total: i32,
+    pub timezone: String,
+}
+
+impl From<&AppSettings> for SettingsDump {
+    fn from(s: &AppSettings) -> Self {
+        let c = &s.schedule;
+        Self {
+            limit_easy: c.limit_easy,
+            limit_medium: c.limit_medium,
+            limit_hard: c.limit_hard,
+            min_interval: c.min_interval,
+            reset_interval: c.reset_interval,
+            clean_multiplier: c.clean_multiplier,
+            max_interval: c.max_interval,
+            slow_multiplier: c.slow_multiplier,
+            notes_divider: c.notes_divider,
+            max_repeats_per_day: s.max_repeats_per_day,
+            new_per_day: s.new_per_day,
+            soon_days: s.soon_days,
+            goal_total: s.goal_total,
+            timezone: s.timezone.clone(),
+        }
+    }
+}
+
+/// Всё содержимое БД для `/export.json`.
+#[derive(Debug, serde::Serialize)]
+pub struct Dump {
+    pub patterns: Vec<PatternDump>,
+    pub problems: Vec<ProblemDump>,
+    pub attempts: Vec<AttemptDump>,
+    pub settings: SettingsDump,
+}
+
+/// Снимок таблиц одной транзакцией (REPEATABLE READ).
+pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    let patterns = sqlx::query_as!(
+        PatternDump,
+        "SELECT id, name, sort_order FROM patterns ORDER BY sort_order, id"
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let problems = sqlx::query!(
+        r#"SELECT number, title, difficulty AS "difficulty: DbDifficulty", pattern_id,
+                  created_at::text AS "created_at!"
+           FROM problems ORDER BY number"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| ProblemDump {
+        number: r.number,
+        title: r.title,
+        difficulty: match r.difficulty {
+            DbDifficulty::Easy => "Easy",
+            DbDifficulty::Medium => "Medium",
+            DbDifficulty::Hard => "Hard",
+        },
+        pattern_id: r.pattern_id,
+        created_at: r.created_at,
+    })
+    .collect();
+    let attempts = sqlx::query!(
+        r#"SELECT id, problem, solved_on::text AS "solved_on!", minutes,
+                  help AS "help: DbHelp", note, created_at::text AS "created_at!"
+           FROM attempts ORDER BY solved_on, id"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| AttemptDump {
+        id: r.id,
+        problem: r.problem,
+        solved_on: r.solved_on,
+        minutes: r.minutes,
+        help: match r.help {
+            DbHelp::None => "None",
+            DbHelp::Notes => "Notes",
+            DbHelp::Solution => "Solution",
+        },
+        note: r.note,
+        created_at: r.created_at,
+    })
+    .collect();
+    let settings = load_settings(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Dump {
+        patterns,
+        problems,
+        attempts,
+        settings: SettingsDump::from(&settings),
+    })
 }

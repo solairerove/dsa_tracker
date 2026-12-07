@@ -244,3 +244,22 @@ textarea, select {
 .toast .undo, button.link { background: none; color: #9db8ff; padding: .35rem .5rem; font-weight: 600; }
 button.link { color: var(--accent); }
 @keyframes toast-out { to { opacity: 0; visibility: hidden; } }
+
+/* --- История --- */
+.filters { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.filters label { display: grid; gap: .2rem; font-size: .85rem; color: var(--muted); min-width: 0; }
+.filters input, .filters select { width: 100%; min-width: 0; }
+.filters label:nth-child(4) { grid-column: 1 / -1; }
+.filter-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 1rem; }
+.hist-meta { justify-content: flex-start; font-size: .9rem; color: var(--muted); }
+.hist-note { margin-top: .4rem; }
+.hist-note summary { cursor: pointer; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+.hist-note p { margin: .4rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hist-actions { display: flex; align-items: center; gap: 1rem; margin-top: .5rem; font-size: .9rem; }
+.hist-actions form { margin: 0; }
+button.link.danger { color: var(--danger); padding: 0; }
+.pager { display: flex; justify-content: space-between; margin-bottom: 1rem; }
+@media (min-width: 640px) {
+  .filters { grid-template-columns: repeat(3, 1fr); }
+  .filters label:nth-child(4) { grid-column: auto; }
+}
