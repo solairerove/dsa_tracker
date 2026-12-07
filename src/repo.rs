@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use time::Date;
 
 use crate::domain::schedule::{AttemptInput, Difficulty, Help, ScheduleSettings, Step, schedule};
+use crate::settings_form::{Direction, swap_with_neighbor};
 
 #[derive(Debug, Clone, Copy, sqlx::Type)]
 #[sqlx(type_name = "difficulty")]
@@ -71,6 +72,52 @@ pub struct AppSettings {
     pub soon_days: i32,
     pub goal_total: i32,
     pub timezone: String,
+}
+
+impl AppSettings {
+    /// Значения по умолчанию (SPEC, приложение A); пояс своего умолчания здесь не имеет.
+    pub fn defaults(timezone: impl Into<String>) -> Self {
+        Self {
+            schedule: ScheduleSettings::default(),
+            max_repeats_per_day: 8,
+            new_per_day: 2,
+            soon_days: 2,
+            goal_total: 250,
+            timezone: timezone.into(),
+        }
+    }
+}
+
+pub async fn update_settings(pool: &PgPool, s: &AppSettings) -> sqlx::Result<()> {
+    let c = &s.schedule;
+    sqlx::query!(
+        "UPDATE settings SET
+           limit_easy = $1, limit_medium = $2, limit_hard = $3,
+           min_interval = $4, reset_interval = $5, max_interval = $6,
+           clean_multiplier = $7::float8::numeric,
+           slow_multiplier = $8::float8::numeric,
+           notes_divider = $9::float8::numeric,
+           max_repeats_per_day = $10, new_per_day = $11, soon_days = $12,
+           goal_total = $13, timezone = $14
+         WHERE id = 1",
+        c.limit_easy,
+        c.limit_medium,
+        c.limit_hard,
+        c.min_interval,
+        c.reset_interval,
+        c.max_interval,
+        c.clean_multiplier,
+        c.slow_multiplier,
+        c.notes_divider,
+        s.max_repeats_per_day,
+        s.new_per_day,
+        s.soon_days,
+        s.goal_total,
+        s.timezone
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn load_settings<'e, E>(db: E) -> sqlx::Result<AppSettings>
@@ -204,6 +251,119 @@ pub async fn list_patterns(pool: &PgPool) -> sqlx::Result<Vec<PatternRow>> {
     )
     .fetch_all(pool)
     .await
+}
+
+/// Паттерн и число задач в нём.
+#[derive(Debug, Clone)]
+pub struct PatternUsage {
+    pub id: i32,
+    pub name: String,
+    pub problems: i64,
+}
+
+pub async fn list_pattern_usage(pool: &PgPool) -> sqlx::Result<Vec<PatternUsage>> {
+    sqlx::query_as!(
+        PatternUsage,
+        r#"SELECT pt.id, pt.name, count(p.number) AS "problems!"
+           FROM patterns pt LEFT JOIN problems p ON p.pattern_id = pt.id
+           GROUP BY pt.id ORDER BY pt.sort_order, pt.id"#
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Транзакция, в которой никто другой не меняет паттерны: иначе гонка за `sort_order`.
+async fn lock_patterns(pool: &PgPool) -> sqlx::Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query!("LOCK TABLE patterns IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// Новый паттерн в конец списка. Занятое имя — unique violation.
+pub async fn add_pattern(pool: &PgPool, name: &str) -> sqlx::Result<()> {
+    let mut tx = lock_patterns(pool).await?;
+    sqlx::query!(
+        "INSERT INTO patterns (name, sort_order)
+         SELECT $1, COALESCE(MAX(sort_order), 0) + 1 FROM patterns",
+        name
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// `false`, если паттерна нет. Занятое имя — unique violation.
+pub async fn rename_pattern(pool: &PgPool, id: i32, name: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query!("UPDATE patterns SET name = $2 WHERE id = $1", id, name)
+        .execute(pool)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Меняет паттерн местами с соседом (на краю — ничего). `false`, если паттерна нет.
+pub async fn move_pattern(pool: &PgPool, id: i32, dir: Direction) -> sqlx::Result<bool> {
+    let mut tx = lock_patterns(pool).await?;
+    let order: Vec<(i32, i32)> =
+        sqlx::query!("SELECT id, sort_order FROM patterns ORDER BY sort_order, id")
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.sort_order))
+            .collect();
+    if !order.iter().any(|(i, _)| *i == id) {
+        return Ok(false);
+    }
+    for (id, sort_order) in swap_with_neighbor(&order, id, dir).into_iter().flatten() {
+        sqlx::query!(
+            "UPDATE patterns SET sort_order = $2 WHERE id = $1",
+            id,
+            sort_order
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePattern {
+    Deleted,
+    InUse,
+    NotFound,
+}
+
+/// Удаляет паттерн, только если в нём нет задач.
+pub async fn delete_pattern(pool: &PgPool, id: i32) -> sqlx::Result<DeletePattern> {
+    let r = sqlx::query!(
+        "DELETE FROM patterns WHERE id = $1
+           AND NOT EXISTS (SELECT 1 FROM problems WHERE pattern_id = $1)",
+        id
+    )
+    .execute(pool)
+    .await;
+    match r {
+        Ok(r) if r.rows_affected() > 0 => return Ok(DeletePattern::Deleted),
+        Ok(_) => {}
+        // Гонка: задачу добавили между проверкой и удалением.
+        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => {
+            return Ok(DeletePattern::InUse);
+        }
+        Err(e) => return Err(e),
+    }
+    let exists = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM patterns WHERE id = $1) AS "e!""#,
+        id
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(if exists {
+        DeletePattern::InUse
+    } else {
+        DeletePattern::NotFound
+    })
 }
 
 #[derive(Debug, Clone)]

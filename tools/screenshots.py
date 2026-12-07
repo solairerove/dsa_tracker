@@ -65,6 +65,24 @@ def open_note(page) -> None:
         print("  ! очередь пуста: раскрывать ✎ не у чего")
 
 
+def open_last_note(page) -> list[str]:
+    """Раскрывает ✎ у нижней строки, докручивает страницу и проверяет, что «+» не лежит на полях."""
+    summary = page.locator("details.more summary:visible").last
+    if not summary.count():
+        print("  ! очередь пуста: раскрывать ✎ не у чего")
+        return []
+    summary.click()
+    page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+    return page.evaluate("""() => {
+      const fab = document.querySelector('.fab').getBoundingClientRect();
+      const form = [...document.querySelectorAll('details.more[open]')].pop().closest('form');
+      return [...form.querySelectorAll('input:not([type=hidden]), textarea, button')]
+        .filter(e => { const r = e.getBoundingClientRect();
+          return r.right > fab.left && r.left < fab.right && r.bottom > fab.top && r.top < fab.bottom; })
+        .map(e => 'под «+»: ' + (e.name || e.tagName));
+    }""")
+
+
 def first_problem(page, base: str) -> str | None:
     page.goto(f"{base}/problems")
     links = page.locator('a[href^="/problems/"]')
@@ -77,6 +95,7 @@ def shoot(engine: str, context, base: str, problem: str | None) -> list[str]:
     pages = [
         ("today", "/", None),
         ("today-note", "/", open_note),
+        ("today-bottom", "/", open_last_note),
         ("attempt-new", "/attempts/new", None),
         ("history", "/history", None),
         ("problems", "/problems", None),
@@ -92,14 +111,15 @@ def shoot(engine: str, context, base: str, problem: str | None) -> list[str]:
         if not resp.ok or urlsplit(page.url).path == "/login":
             sys.exit(f"{path}: HTTP {resp.status}, адрес {page.url}")
         if action:
-            action(page)
+            overflows.extend(f"{engine}-{name}: {c}" for c in action(page) or [])
         scroll, client = page.evaluate(
             "() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]"
         )
         if scroll > client:
             overflows.append(f"{engine}-{name} ({path}): {scroll} > {client}")
             overflows.extend(f"    {c}" for c in page.evaluate(CULPRITS_JS))
-        page.screenshot(path=OUT / f"{engine}-{name}.png", full_page=True)
+        # Нижний край — как видит пользователь: фиксированные элементы на своих местах.
+        page.screenshot(path=OUT / f"{engine}-{name}.png", full_page=action is not open_last_note)
         print(f"  {engine}-{name}.png  {scroll}/{client}")
     page.close()
     return overflows
@@ -132,10 +152,10 @@ def main() -> None:
             browser.close()
 
     if overflows:
-        print("\nГоризонтальное переполнение:")
+        print("\nПроблемы вёрстки (переполнение, перекрытие):")
         print("\n".join(overflows))
         sys.exit(1)
-    print("\nГоризонтального переполнения нет.")
+    print("\nГоризонтального переполнения и перекрытий нет.")
 
 
 if __name__ == "__main__":

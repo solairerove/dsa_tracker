@@ -1,0 +1,274 @@
+//! Форма настроек и порядок паттернов (SPEC §7.5). Чистые функции: без БД и HTTP.
+
+use std::collections::BTreeMap;
+
+use crate::domain::schedule::ScheduleSettings;
+use crate::repo::AppSettings;
+
+/// Сообщения об ошибках по именам полей.
+pub type FieldErrors = BTreeMap<&'static str, String>;
+
+/// Поля формы настроек. Всё строками: ошибки разбора показываем у полей.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct SettingsForm {
+    pub limit_easy: String,
+    pub limit_medium: String,
+    pub limit_hard: String,
+    pub min_interval: String,
+    pub reset_interval: String,
+    pub max_interval: String,
+    pub clean_multiplier: String,
+    pub slow_multiplier: String,
+    pub notes_divider: String,
+    pub max_repeats_per_day: String,
+    pub new_per_day: String,
+    pub soon_days: String,
+    pub goal_total: String,
+    pub timezone: String,
+}
+
+impl From<&AppSettings> for SettingsForm {
+    fn from(s: &AppSettings) -> Self {
+        let c = &s.schedule;
+        Self {
+            limit_easy: c.limit_easy.to_string(),
+            limit_medium: c.limit_medium.to_string(),
+            limit_hard: c.limit_hard.to_string(),
+            min_interval: c.min_interval.to_string(),
+            reset_interval: c.reset_interval.to_string(),
+            max_interval: c.max_interval.to_string(),
+            clean_multiplier: c.clean_multiplier.to_string(),
+            slow_multiplier: c.slow_multiplier.to_string(),
+            notes_divider: c.notes_divider.to_string(),
+            max_repeats_per_day: s.max_repeats_per_day.to_string(),
+            new_per_day: s.new_per_day.to_string(),
+            soon_days: s.soon_days.to_string(),
+            goal_total: s.goal_total.to_string(),
+            timezone: s.timezone.clone(),
+        }
+    }
+}
+
+fn whole(errors: &mut FieldErrors, field: &'static str, value: &str) -> i32 {
+    match value.trim().parse::<i32>() {
+        Ok(n) if n >= 1 => n,
+        _ => {
+            errors.insert(field, "Целое число от 1".into());
+            0
+        }
+    }
+}
+
+/// Дробное > 0; запятая принимается наравне с точкой.
+fn positive(errors: &mut FieldErrors, field: &'static str, value: &str) -> f64 {
+    match value.trim().replace(',', ".").parse::<f64>() {
+        Ok(x) if x.is_finite() && x > 0.0 => x,
+        _ => {
+            errors.insert(field, "Число больше 0".into());
+            0.0
+        }
+    }
+}
+
+impl SettingsForm {
+    /// `zones` — допустимые имена поясов (см. [`timezones`]).
+    pub fn parse(&self, zones: &[String]) -> Result<AppSettings, FieldErrors> {
+        let mut e = FieldErrors::new();
+        let schedule = ScheduleSettings {
+            limit_easy: whole(&mut e, "limit_easy", &self.limit_easy),
+            limit_medium: whole(&mut e, "limit_medium", &self.limit_medium),
+            limit_hard: whole(&mut e, "limit_hard", &self.limit_hard),
+            min_interval: whole(&mut e, "min_interval", &self.min_interval),
+            reset_interval: whole(&mut e, "reset_interval", &self.reset_interval),
+            max_interval: whole(&mut e, "max_interval", &self.max_interval),
+            clean_multiplier: positive(&mut e, "clean_multiplier", &self.clean_multiplier),
+            slow_multiplier: positive(&mut e, "slow_multiplier", &self.slow_multiplier),
+            notes_divider: positive(&mut e, "notes_divider", &self.notes_divider),
+        };
+        let settings = AppSettings {
+            max_repeats_per_day: whole(&mut e, "max_repeats_per_day", &self.max_repeats_per_day),
+            new_per_day: whole(&mut e, "new_per_day", &self.new_per_day),
+            soon_days: whole(&mut e, "soon_days", &self.soon_days),
+            goal_total: whole(&mut e, "goal_total", &self.goal_total),
+            timezone: self.timezone.clone(),
+            schedule,
+        };
+        let c = &settings.schedule;
+        if !e.contains_key("min_interval")
+            && !e.contains_key("max_interval")
+            && c.min_interval > c.max_interval
+        {
+            e.insert("max_interval", "Не меньше минимального интервала".into());
+        }
+        if !zones.contains(&settings.timezone) {
+            e.insert("timezone", "Неизвестный часовой пояс".into());
+        }
+        if e.is_empty() { Ok(settings) } else { Err(e) }
+    }
+}
+
+/// IANA-пояса из базы jiff: `UTC` и имена вида `Область/Город`, по алфавиту.
+pub fn timezones() -> Vec<String> {
+    let mut zones: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.to_string())
+        .filter(|n| n == "UTC" || n.contains('/'))
+        .collect();
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+}
+
+/// `order` — пары (id, sort_order) в порядке показа. Возвращает новые `sort_order`
+/// паттерна и его соседа; `None` — двигать некуда или id неизвестен.
+pub fn swap_with_neighbor(
+    order: &[(i32, i32)],
+    id: i32,
+    dir: Direction,
+) -> Option<[(i32, i32); 2]> {
+    let i = order.iter().position(|(x, _)| *x == id)?;
+    let j = match dir {
+        Direction::Up => i.checked_sub(1)?,
+        Direction::Down => i + 1,
+    };
+    let (other, other_order) = *order.get(j)?;
+    Some([(id, other_order), (other, order[i].1)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zones() -> Vec<String> {
+        vec!["Asia/Ho_Chi_Minh".into(), "UTC".into()]
+    }
+
+    fn good() -> SettingsForm {
+        SettingsForm::from(&AppSettings::defaults("UTC"))
+    }
+
+    fn errors(change: impl FnOnce(&mut SettingsForm)) -> Vec<&'static str> {
+        let mut f = good();
+        change(&mut f);
+        match f.parse(&zones()) {
+            Ok(_) => vec![],
+            Err(e) => e.into_keys().collect(),
+        }
+    }
+
+    type Field = fn(&mut SettingsForm) -> &mut String;
+
+    #[test]
+    fn defaults_roundtrip() {
+        assert_eq!(good().parse(&zones()), Ok(AppSettings::defaults("UTC")));
+    }
+
+    #[test]
+    fn whole_fields_need_integer_from_one() {
+        let fields: [(&str, Field); 10] = [
+            ("limit_easy", |f| &mut f.limit_easy),
+            ("limit_medium", |f| &mut f.limit_medium),
+            ("limit_hard", |f| &mut f.limit_hard),
+            ("min_interval", |f| &mut f.min_interval),
+            ("reset_interval", |f| &mut f.reset_interval),
+            ("max_interval", |f| &mut f.max_interval),
+            ("max_repeats_per_day", |f| &mut f.max_repeats_per_day),
+            ("new_per_day", |f| &mut f.new_per_day),
+            ("soon_days", |f| &mut f.soon_days),
+            ("goal_total", |f| &mut f.goal_total),
+        ];
+        for (name, field) in fields {
+            for bad in ["", "0", "-1", "1.5", "abc", "99999999999"] {
+                let got = errors(|f| *field(f) = bad.into());
+                assert_eq!(got, [name], "{name}={bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn multipliers_and_divider_must_be_positive() {
+        let fields: [(&str, Field); 3] = [
+            ("clean_multiplier", |f| &mut f.clean_multiplier),
+            ("slow_multiplier", |f| &mut f.slow_multiplier),
+            ("notes_divider", |f| &mut f.notes_divider),
+        ];
+        for (name, field) in fields {
+            for bad in ["", "0", "-2", "abc", "inf", "NaN"] {
+                let got = errors(|f| *field(f) = bad.into());
+                assert_eq!(got, [name], "{name}={bad:?}");
+            }
+            assert!(errors(|f| *field(f) = "0.5".into()).is_empty());
+        }
+    }
+
+    #[test]
+    fn decimal_comma_is_accepted() {
+        let mut f = good();
+        f.clean_multiplier = " 2,5 ".into();
+        let s = f.parse(&zones()).unwrap();
+        assert_eq!(s.schedule.clean_multiplier, 2.5);
+    }
+
+    #[test]
+    fn min_interval_must_not_exceed_max() {
+        let got = errors(|f| {
+            f.min_interval = "10".into();
+            f.max_interval = "9".into();
+        });
+        assert_eq!(got, ["max_interval"]);
+        let equal = errors(|f| {
+            f.min_interval = "9".into();
+            f.max_interval = "9".into();
+        });
+        assert!(equal.is_empty());
+    }
+
+    #[test]
+    fn timezone_must_be_known() {
+        for bad in ["", "Mars/Olympus", "utc"] {
+            assert_eq!(errors(|f| f.timezone = bad.into()), ["timezone"], "{bad}");
+        }
+    }
+
+    #[test]
+    fn jiff_zone_list_is_usable() {
+        let zones = timezones();
+        for z in ["UTC", "Asia/Ho_Chi_Minh", "Europe/Berlin"] {
+            assert!(zones.iter().any(|x| x == z), "{z}");
+        }
+        assert!(zones.is_sorted());
+        let now: jiff::Timestamp = "2026-12-06T12:00:00Z".parse().unwrap();
+        for z in &zones {
+            assert!(now.in_tz(z).is_ok(), "{z}");
+        }
+    }
+
+    #[test]
+    fn swap_changes_only_the_two_neighbors() {
+        // С дыркой в нумерации (после удаления паттерна).
+        let order = [(10, 1), (20, 2), (30, 5)];
+        assert_eq!(
+            swap_with_neighbor(&order, 30, Direction::Up),
+            Some([(30, 2), (20, 5)])
+        );
+        assert_eq!(
+            swap_with_neighbor(&order, 10, Direction::Down),
+            Some([(10, 2), (20, 1)])
+        );
+    }
+
+    #[test]
+    fn swap_at_edge_or_unknown_id_does_nothing() {
+        let order = [(10, 1), (20, 2)];
+        assert_eq!(swap_with_neighbor(&order, 10, Direction::Up), None);
+        assert_eq!(swap_with_neighbor(&order, 20, Direction::Down), None);
+        assert_eq!(swap_with_neighbor(&order, 99, Direction::Up), None);
+    }
+}

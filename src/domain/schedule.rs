@@ -134,7 +134,11 @@ pub fn schedule(
                 grade,
                 prev,
                 interval,
-                due: a.solved_on + Duration::days(i64::from(interval)),
+                // Интервалы Slow и Notes не ограничены сверху: при больших множителях
+                // дата упирается в Date::MAX, а не паникует.
+                due: a
+                    .solved_on
+                    .saturating_add(Duration::days(i64::from(interval))),
             };
             prev = interval;
             step
@@ -516,5 +520,20 @@ mod tests {
             .map(|s| s.interval)
             .collect();
         assert_eq!(after, [2, 7]);
+    }
+
+    #[test]
+    fn huge_interval_saturates_date_instead_of_panicking() {
+        let settings = ScheduleSettings {
+            slow_multiplier: 1e9,
+            ..ScheduleSettings::default()
+        };
+        let slow = AttemptInput {
+            solved_on: time::macros::date!(2026 - 12 - 01),
+            minutes: 999,
+            help: Help::None,
+        };
+        let steps = schedule(&[slow, slow, slow], Difficulty::Easy, &settings);
+        assert_eq!(steps[2].due, Date::MAX);
     }
 }

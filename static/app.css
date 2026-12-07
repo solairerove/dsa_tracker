@@ -170,7 +170,10 @@ input {
 
 form.attempt { margin-top: .6rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: stretch; }
-.actions .mins { flex: 0 0 4.5rem; width: 4.5rem; min-height: 2.9rem; text-align: center; }
+form.attempt .mins { display: block; width: 5rem; min-height: 2.9rem; margin-bottom: .5rem; text-align: center; }
+.results { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+/* Перенос — по пробелам; кегль по ширине экрана, чтобы «Подсмотрел» не рвалось. */
+.results button.res { min-width: 0; padding: .5rem .15rem; font-size: min(.95rem, 3.8vw); line-height: 1.2; overflow-wrap: break-word; }
 button.res {
   flex: 1 1 5.5rem;
   min-height: 2.9rem;
@@ -193,6 +196,9 @@ details.more textarea, details.more input[type=date],
   display: block; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
   -webkit-appearance: none; appearance: none;
 }
+/* Узкая дата слева: не заезжает под кнопку «+». */
+details.more input[type=date] { max-width: 12rem; }
+details.more textarea, details.more input[type=date], form.attempt .mins { scroll-margin-bottom: 10rem; }
 /* appearance:none на iOS схлопывает высоту пустого date-поля. */
 input[type=date] { min-height: 2.6rem; }
 
@@ -238,6 +244,9 @@ select {
   z-index: 20;
 }
 @media (min-width: 720px) { .fab { bottom: 1.5rem; right: 1.5rem; } }
+/* Запас внизу страницы, чтобы последнюю строку можно было прокрутить выше «+». */
+.tabs ~ .content:has(.fab) { padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 5.5rem); }
+@media (min-width: 720px) { .tabs ~ .content:has(.fab) { padding-bottom: 6rem; } }
 
 #toast { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 5rem); display: flex; justify-content: center; padding: 0 1rem; pointer-events: none; z-index: 30; }
 @media (min-width: 720px) { #toast { bottom: 1.5rem; } }
@@ -308,3 +317,32 @@ a.button {
   background: var(--accent); color: #fff; font-weight: 600; text-decoration: none;
 }
 ol.rows { padding: 0; }
+
+/* --- Настройки --- */
+.card form.settings { gap: 1rem; }
+.settings fieldset { display: grid; gap: .5rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.settings legend { padding: 0; margin-bottom: .5rem; font-weight: 600; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) 5.5rem; gap: .2rem .75rem; align-items: center; }
+.setting small { display: block; color: var(--muted); font-size: .8rem; }
+.setting input { text-align: right; }
+.setting .field-error { grid-column: 1 / -1; text-align: right; }
+.stacked { display: grid; gap: .25rem; font-weight: 600; }
+.stacked select { font-weight: 400; min-width: 0; }
+.field-error { display: block; color: var(--danger); font-size: .85rem; font-style: normal; font-weight: 400; }
+input[aria-invalid] { border-color: var(--danger); }
+.help-note { font-size: .85rem; color: var(--muted); }
+.help-note p { margin: 0 0 .25rem; }
+.notice { margin: 0 0 .75rem; font-weight: 600; }
+.reset-defaults { justify-self: center; font-size: .9rem; }
+.patterns { list-style: none; margin: 0 0 1rem; padding: 0; }
+.patterns li { padding: .6rem 0; border-bottom: 1px solid var(--border); }
+.card form.rename { display: flex; gap: .5rem; }
+.rename input { flex: 1; min-width: 0; }
+button.small { padding: .4rem .7rem; font-size: .85rem; }
+button.ghost { background: none; border: 1px solid var(--border); color: var(--fg); min-width: 2.6rem; min-height: 2.2rem; }
+button.ghost.danger { color: var(--danger); }
+button:disabled { opacity: .35; cursor: default; }
+.pattern-actions { display: flex; align-items: center; gap: .5rem; margin-top: .4rem; }
+.card .pattern-actions form { display: flex; align-items: center; gap: .5rem; }
+.card .pattern-actions form.delete { margin-left: auto; }
+.count { font-size: .85rem; color: var(--muted); }

@@ -2,6 +2,80 @@
 {% block title %}Настройки · DSA Tracker{% endblock %}
 {% block content %}
 <h1>Настройки</h1>
+
+<section class="card">
+  <h2>Расписание</h2>
+  {% if invalid %}<p class="error" role="alert">Не сохранено: проверьте отмеченные поля.</p>{% endif %}
+  {% if defaults %}<p class="notice" role="status">Подставлены значения по умолчанию. Нажмите «Сохранить», чтобы применить.</p>{% endif %}
+  <form method="post" action="/settings" class="settings" novalidate>
+    {% for g in groups %}
+    <fieldset>
+      <legend>{{ g.title }}</legend>
+      {% for f in g.fields %}
+      <label class="setting">
+        <span>{{ f.label }}{% if !f.hint.is_empty() %} <small>{{ f.hint }}</small>{% endif %}</span>
+        <input type="text" name="{{ f.name }}" value="{{ f.value }}" inputmode="{% if f.decimal %}decimal{% else %}numeric{% endif %}" autocomplete="off"{% if f.error.is_some() %} aria-invalid="true"{% endif %}>
+        {% if let Some(e) = f.error %}<em class="field-error">{{ e }}</em>{% endif %}
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    <label class="stacked">Часовой пояс
+      <select name="timezone">
+        {% for z in zones %}
+        <option value="{{ z }}"{% if *z == timezone %} selected{% endif %}>{{ z }}</option>
+        {% endfor %}
+      </select>
+      {% if let Some(e) = timezone_error %}<em class="field-error">{{ e }}</em>{% endif %}
+    </label>
+    <div class="help-note">
+      <p><b>None</b> — решил сам, ни во что не подглядывал.</p>
+      <p><b>Notes</b> — открыл свои заметки → интервал на ступеньку вниз (prev / делитель).</p>
+      <p><b>Solution</b> — открыл разбор или чужой код → цепочка начинается заново.</p>
+      <p>Два срыва подряд опускают задачу на пол: 39 → 11 → 3.</p>
+      <p>«Расписание двигай сколько хочешь, оценку — никогда».</p>
+    </div>
+    <button type="submit">Сохранить</button>
+    <a class="reset-defaults" href="/settings?defaults=1">Вернуть по умолчанию</a>
+  </form>
+</section>
+
+<section class="card" id="patterns">
+  <h2>Паттерны</h2>
+  <ul class="patterns">
+    {% for p in patterns %}
+    <li>
+      <form class="rename" method="post" action="/patterns/{{ p.id }}">
+        <input type="text" name="name" value="{{ p.name }}" maxlength="100" aria-label="Название паттерна" autocomplete="off">
+        <button type="submit" class="small">Переименовать</button>
+      </form>
+      {% if let Some(e) = p.error %}<em class="field-error">{{ e }}</em>{% endif %}
+      <div class="pattern-actions">
+        <form method="post" action="/patterns/{{ p.id }}/up">
+          <button type="submit" class="small ghost" aria-label="Выше"{% if p.first %} disabled{% endif %}>↑</button>
+        </form>
+        <form method="post" action="/patterns/{{ p.id }}/down">
+          <button type="submit" class="small ghost" aria-label="Ниже"{% if p.last %} disabled{% endif %}>↓</button>
+        </form>
+        <form class="delete" method="post" action="/patterns/{{ p.id }}/delete">
+          {% if p.problems > 0 %}
+          <span class="count">{{ p.problems_label }}</span>
+          <button type="submit" class="small ghost danger" disabled>Удалить</button>
+          {% else %}
+          <button type="submit" class="small ghost danger">Удалить</button>
+          {% endif %}
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <form class="rename" method="post" action="/patterns">
+    <input type="text" name="name" value="{{ new_name }}" maxlength="100" placeholder="Новый паттерн" aria-label="Новый паттерн" autocomplete="off">
+    <button type="submit" class="small">Добавить</button>
+  </form>
+  {% if let Some(e) = new_error %}<em class="field-error">{{ e }}</em>{% endif %}
+</section>
+
 <section class="card">
   <h2>Импорт</h2>
   <p>CSV, выгруженный из листа Log (Файл → Скачать → CSV).</p>
@@ -17,4 +91,8 @@
     <a href="/export.json" download>Скачать JSON</a> — паттерны, задачи, попытки и настройки целиком.
   </p>
 </section>
+
+{% if saved %}
+<div id="toast"><div class="toast" role="status"><span>Сохранено</span></div></div>
+{% endif %}
 {% endblock %}

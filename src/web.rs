@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 mod problem_pages;
+mod settings_pages;
 
 use askama::Template;
 use axum::body::Bytes;
@@ -98,7 +99,18 @@ pub fn router(state: AppState) -> Router {
             "/problems/{n}",
             get(problem_pages::card).post(problem_pages::update),
         )
-        .route("/settings", get(settings))
+        .route(
+            "/settings",
+            get(settings_pages::show).post(settings_pages::save),
+        )
+        .route("/patterns", post(settings_pages::add_pattern))
+        .route("/patterns/{id}", post(settings_pages::rename_pattern))
+        .route("/patterns/{id}/up", post(settings_pages::pattern_up))
+        .route("/patterns/{id}/down", post(settings_pages::pattern_down))
+        .route(
+            "/patterns/{id}/delete",
+            post(settings_pages::delete_pattern),
+        )
         .route(
             "/import/preview",
             post(import_preview).layer(DefaultBodyLimit::max(IMPORT_LIMIT)),
@@ -1025,12 +1037,6 @@ async fn export_json(State(state): State<AppState>) -> Response {
 const IMPORT_LIMIT: usize = 5 * 1024 * 1024;
 
 #[derive(Template)]
-#[template(path = "settings.html")]
-struct SettingsPage {
-    active: &'static str,
-}
-
-#[derive(Template)]
 #[template(path = "import_preview.html")]
 struct ImportPreviewPage {
     active: &'static str,
@@ -1045,10 +1051,6 @@ struct ImportResultPage {
     active: &'static str,
     errors: Vec<String>,
     plan: Option<ImportPlan>,
-}
-
-async fn settings() -> Response {
-    render(SettingsPage { active: "settings" })
 }
 
 fn error_lines(errors: Vec<ImportError>) -> Vec<String> {
@@ -1225,6 +1227,12 @@ mod tests {
             "/attempts/1",
             "/attempts/1/delete",
             "/problems/1",
+            "/settings",
+            "/patterns",
+            "/patterns/1",
+            "/patterns/1/up",
+            "/patterns/1/down",
+            "/patterns/1/delete",
         ] {
             let resp = app()
                 .oneshot(Request::post(path).body(Body::empty()).unwrap())
@@ -1443,9 +1451,10 @@ mod tests {
         let resp = app
             .clone()
             .oneshot(
-                Request::get("/settings") // страница без БД
+                Request::post("/import") // страница без БД
                     .header(header::COOKIE, &cookie)
-                    .body(Body::empty())
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from("csv=!"))
                     .unwrap(),
             )
             .await
@@ -2430,5 +2439,233 @@ mod tests {
         let html = body(c.get("/").await).await;
         let done = &html[html.find("Сделано сегодня (1)").unwrap()..];
         assert!(done.contains("href=\"/problems/1\">Two Sum</a>"), "{html}");
+    }
+
+    /// Форма настроек со значениями по умолчанию и заменами.
+    fn settings_body(changes: &[(&str, &str)]) -> String {
+        let mut fields = vec![
+            ("limit_easy", "15"),
+            ("limit_medium", "25"),
+            ("limit_hard", "30"),
+            ("min_interval", "3"),
+            ("reset_interval", "2"),
+            ("max_interval", "60"),
+            ("clean_multiplier", "3.5"),
+            ("slow_multiplier", "1.5"),
+            ("notes_divider", "3.5"),
+            ("max_repeats_per_day", "8"),
+            ("new_per_day", "2"),
+            ("soon_days", "2"),
+            ("goal_total", "250"),
+            ("timezone", "UTC"),
+        ];
+        for (name, value) in changes {
+            fields.iter_mut().find(|f| f.0 == *name).unwrap().1 = value;
+        }
+        serde_urlencoded::to_string(fields).unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn saving_settings_changes_schedule(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        add_attempt(&pool, "2026-11-10", 10, "None").await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let before = body(c.get("/problems/1").await).await;
+        assert!(before.contains("11 дн"), "{before}");
+
+        let resp = c
+            .post(
+                "/settings",
+                &settings_body(&[("clean_multiplier", "2"), ("goal_total", "300")]),
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/settings?saved=1");
+
+        let after = body(c.get("/problems/1").await).await;
+        assert!(after.contains("6 дн"), "{after}");
+        assert!(!after.contains("11 дн"), "{after}");
+        let html = body(c.get("/settings?saved=1").await).await;
+        assert!(html.contains("Сохранено"), "{html}");
+        assert!(
+            html.contains(r#"name="clean_multiplier" value="2""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"name="goal_total" value="300""#), "{html}");
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("из 300"), "{html}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn invalid_settings_are_422_and_not_saved(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let form = settings_body(&[
+            ("limit_easy", "0"),
+            ("clean_multiplier", "-1"),
+            ("min_interval", "90"),
+            ("goal_total", "300"),
+            ("timezone", "Mars/Olympus"),
+        ]);
+        let resp = c.post("/settings", &form, false).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let html = body(resp).await;
+        for text in [
+            "Целое число от 1",
+            "Число больше 0",
+            "Не меньше минимального интервала",
+            "Неизвестный часовой пояс",
+            r#"name="goal_total" value="300""#,
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        let saved = repo::load_settings(&pool).await.unwrap();
+        assert_eq!(saved, AppSettings::defaults("UTC"));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn changing_timezone_changes_today(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        // 23:30 UTC 6 декабря — в Окленде уже 7-е.
+        let c = Client::new(pool.clone(), "2026-12-06T23:30:00Z").await;
+        let html = body(c.get("/").await).await;
+        assert!(html.contains(r#"value="2026-12-06""#), "{html}");
+        assert!(html.contains("просрочено 32 дн"), "{html}");
+
+        let form = settings_body(&[("timezone", "Pacific/Auckland")]);
+        let resp = c.post("/settings", &form, false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+        let html = body(c.get("/").await).await;
+        assert!(html.contains(r#"value="2026-12-07""#), "{html}");
+        assert!(html.contains("просрочено 33 дн"), "{html}");
+        let html = body(c.get("/settings").await).await;
+        assert!(
+            html.contains(r#"<option value="Pacific/Auckland" selected>"#),
+            "{html}"
+        );
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn defaults_button_fills_form_without_saving(pool: PgPool) {
+        seed(&pool, "Asia/Ho_Chi_Minh").await;
+        // Строка с DEFAULT из миграции совпадает с умолчаниями в коде.
+        assert_eq!(
+            repo::load_settings(&pool).await.unwrap(),
+            AppSettings::defaults("Asia/Ho_Chi_Minh")
+        );
+        sqlx::query("UPDATE settings SET clean_multiplier = 2, goal_total = 300")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/settings").await).await;
+        assert!(html.contains(r#"href="/settings?defaults=1""#), "{html}");
+
+        let html = body(c.get("/settings?defaults=1").await).await;
+        assert!(html.contains("Подставлены значения по умолчанию"), "{html}");
+        assert!(
+            html.contains(r#"name="clean_multiplier" value="3.5""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"name="goal_total" value="250""#), "{html}");
+        assert!(
+            html.contains(r#"<option value="Asia/Ho_Chi_Minh" selected>"#),
+            "{html}"
+        );
+        let saved = repo::load_settings(&pool).await.unwrap();
+        assert_eq!(saved.goal_total, 300);
+        assert_eq!(saved.schedule.clean_multiplier, 2.0);
+    }
+
+    async fn pattern_names(pool: &PgPool) -> Vec<String> {
+        let rows = repo::list_patterns(pool).await.unwrap();
+        rows.into_iter().map(|p| p.name).collect()
+    }
+
+    async fn pattern_id(pool: &PgPool, name: &str) -> i32 {
+        let rows = repo::list_patterns(pool).await.unwrap();
+        rows.into_iter().find(|p| p.name == name).unwrap().id
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn patterns_add_rename_move_delete(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        let c = Client::new(pool.clone(), NOON).await;
+
+        let resp = c.post("/patterns", "name=+Geometry+", false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/settings#patterns");
+        assert_eq!(pattern_names(&pool).await.last().unwrap(), "Geometry");
+        let id = pattern_id(&pool, "Geometry").await;
+
+        for (path, form) in [
+            ("/patterns".to_owned(), "name=Geometry"),
+            ("/patterns".to_owned(), "name=+++"),
+            (format!("/patterns/{id}"), "name=Trie"),
+            (format!("/patterns/{id}"), "name="),
+        ] {
+            let resp = c.post(&path, form, false).await;
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{form}");
+            let html = body(resp).await;
+            assert!(
+                html.contains("Такой паттерн уже есть") || html.contains("Укажите название"),
+                "{html}"
+            );
+        }
+
+        c.post(&format!("/patterns/{id}"), "name=Geo", false).await;
+        let html = body(c.get("/settings").await).await;
+        assert!(html.contains(r#"value="Geo""#), "{html}");
+        assert!(!html.contains(r#"value="Geometry""#), "{html}");
+
+        c.post(&format!("/patterns/{id}/up"), "", false).await;
+        let names = pattern_names(&pool).await;
+        assert_eq!(names[names.len() - 2..], ["Geo", "Trie"]);
+        c.post(&format!("/patterns/{id}/down"), "", false).await;
+        // На краю — без изменений.
+        let resp = c.post(&format!("/patterns/{id}/down"), "", false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let names = pattern_names(&pool).await;
+        assert_eq!(names[names.len() - 2..], ["Trie", "Geo"]);
+
+        let resp = c.post(&format!("/patterns/{id}/delete"), "", false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert!(!pattern_names(&pool).await.contains(&"Geo".to_owned()));
+        for path in ["", "/up", "/down", "/delete"] {
+            let resp = c
+                .post(&format!("/patterns/{id}{path}"), "name=X", false)
+                .await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn pattern_with_problems_cannot_be_deleted(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        let id = first_pattern(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/settings").await).await;
+        assert!(html.contains("1 задача"), "{html}");
+        assert!(
+            html.contains(r#"class="small ghost danger" disabled"#),
+            "{html}"
+        );
+
+        let resp = c.post(&format!("/patterns/{id}/delete"), "", false).await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body(resp).await.contains("в паттерне есть задачи"));
+        assert_eq!(first_pattern(&pool).await, id);
+        assert_eq!(count(&pool, "problems").await, 1);
     }
 }

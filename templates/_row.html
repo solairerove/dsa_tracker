@@ -11,8 +11,8 @@
   </div>
   <form class="attempt" method="post" action="/attempts" hx-post="/attempts" hx-target="#queue" hx-swap="outerHTML">
     <input type="hidden" name="problem" value="{{ item.number }}">
-    <div class="actions">
-      <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" placeholder="мин" aria-label="Минуты">
+    <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" placeholder="мин" aria-label="Минуты">
+    <div class="results">
       <button type="submit" name="help" value="None" class="res clean">Сам</button>
       <button type="submit" name="help" value="Notes" class="res slow">По заметкам</button>
       <button type="submit" name="help" value="Solution" class="res reset">Подсмотрел</button>

@@ -5,3 +5,4 @@ pub mod history;
 pub mod import;
 pub mod problems;
 pub mod repo;
+pub mod settings_form;

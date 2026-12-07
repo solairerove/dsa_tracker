@@ -6,10 +6,12 @@ use crate::domain::schedule::{Difficulty, Grade};
 use crate::history::matches_query;
 use crate::repo::ProblemState;
 
-/// Slug из названия: lowercase, всё кроме `a-z0-9` → `-`, повторы схлопнуты, края обрезаны.
+/// Slug из названия, как на LeetCode: lowercase, `( ) ' ’` удаляются, всё прочее кроме
+/// `a-z0-9` → `-`, повторы схлопнуты, края обрезаны.
 pub fn slugify(title: &str) -> String {
     title
         .to_lowercase()
+        .replace(['(', ')', '\'', '’'], "")
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -201,8 +203,10 @@ mod tests {
             slugify("Best Time to Buy and Sell Stock II"),
             "best-time-to-buy-and-sell-stock-ii"
         );
-        // На LeetCode это powx-n — поэтому slug редактируемый.
-        assert_eq!(slugify("Pow(x, n)"), "pow-x-n");
+        assert_eq!(slugify("Pow(x, n)"), "powx-n");
+        assert_eq!(slugify("Sqrt(x)"), "sqrtx");
+        assert_eq!(slugify("Pascal's Triangle"), "pascals-triangle");
+        assert_eq!(slugify("Pascal’s Triangle II"), "pascals-triangle-ii");
         assert_eq!(slugify("  3Sum -- (Closest)! "), "3sum-closest");
         assert_eq!(slugify("«»"), "");
     }
