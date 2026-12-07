@@ -13,6 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use sqlx::PgPool;
 
+use crate::assets;
 use crate::auth::{self, LoginLimiter};
 use dsa_tracker::csv_log::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::clock::today_in;
@@ -109,8 +110,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/login", get(auth::login_page).post(auth::login_submit))
-        .route("/static/app.css", get(css))
-        .route("/static/htmx.min.js", get(htmx))
+        .route("/static/{file}", get(assets::serve))
         .merge(protected)
         .layer(middleware::from_fn(auth::csrf_guard))
         .with_state(state)
@@ -118,28 +118,6 @@ pub fn router(state: AppState) -> Router {
 
 async fn healthz() -> &'static str {
     "ok"
-}
-
-const CSS: &str = include_str!("../static/app.css");
-const HTMX: &str = include_str!("../static/htmx.min.js");
-
-fn asset(body: &'static str, content_type: &'static str) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
-        ],
-        body,
-    )
-        .into_response()
-}
-
-async fn css() -> Response {
-    asset(CSS, "text/css; charset=utf-8")
-}
-
-async fn htmx() -> Response {
-    asset(HTMX, "text/javascript; charset=utf-8")
 }
 
 /// Всплывающее сообщение внизу экрана.
@@ -1312,6 +1290,41 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(body(resp).await.contains("name=\"password\""));
+    }
+
+    async fn get_path(path: &str) -> Response {
+        app()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn page_links_to_hashed_assets() {
+        let html = body(get_path("/login").await).await;
+        assert!(html.contains(&format!("href=\"{}\"", assets::css_url())));
+        assert!(html.contains(&format!("src=\"{}\"", assets::htmx_url())));
+    }
+
+    #[tokio::test]
+    async fn asset_cache_headers() {
+        let immutable = "public, max-age=31536000, immutable";
+        let css = "text/css; charset=utf-8";
+        let js = "text/javascript; charset=utf-8";
+        for (path, content_type, cache) in [
+            (assets::css_url(), css, immutable),
+            (assets::htmx_url(), js, immutable),
+            ("/static/app.css", css, "no-cache"),
+            ("/static/htmx.min.js", js, "no-cache"),
+        ] {
+            let resp = get_path(path).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{path}");
+            assert_eq!(resp.headers()[header::CONTENT_TYPE], content_type, "{path}");
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], cache, "{path}");
+        }
+        for path in ["/static/app.0000000000.css", "/static/htmx.0000000000.js"] {
+            assert_eq!(get_path(path).await.status(), StatusCode::NOT_FOUND);
+        }
     }
 
     #[tokio::test]
