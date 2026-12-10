@@ -2,6 +2,6 @@
   <span class="num">#{{ item.number }}</span>
   <a class="title" href="/problems/{{ item.number }}">{{ item.title }}</a>
   {% if let Some(u) = &item.url %}<a class="lc" href="{{ u }}" target="_blank" rel="noopener">LC ↗&#xFE0E;</a>{% endif %}
-  <span class="diff">{{ item.letter() }}</span>
+  <span class="diff {{ item.difficulty_css() }}">{{ item.letter() }}</span>
   <span class="pat">{{ item.pattern }}</span>
 </div>

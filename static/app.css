@@ -147,10 +147,7 @@ input {
 .row .head > * { margin-right: .3rem; }
 .row .num { color: var(--muted); font-variant-numeric: tabular-nums; }
 .row .title { font-weight: 600; overflow-wrap: anywhere; }
-.row .diff {
-  font-size: .75rem; font-weight: 700; color: var(--muted);
-  border: 1px solid var(--border); border-radius: .3rem; padding: 0 .3rem;
-}
+.row .diff { font-size: .75rem; font-weight: 700; border-radius: .3rem; padding: .05rem .35rem; }
 .row .pat { color: var(--muted); font-size: .9rem; }
 .row .lc { font-size: .8rem; white-space: nowrap; text-decoration: none; padding: .2rem .15rem; }
 .row .meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem .75rem; margin-top: .35rem; }
@@ -164,6 +161,18 @@ input {
 .bar.clean { background: #2e9d57; }
 .bar.slow { background: #e0a800; }
 .bar.reset { background: #d33f3f; }
+.bar.current { outline: 2px solid var(--fg); outline-offset: 1px; }
+/* Полоски переносятся внутри себя, процент и тег — не разрываются. */
+.track { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; max-width: 100%; }
+.track .bars { min-width: 0; padding: 3px 0; row-gap: 6px; }
+.success, .weak-tag { font-size: .85rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.weak-tag { font-size: .75rem; border-radius: .3rem; padding: .05rem .35rem; }
+.success.low { color: #a61b1b; }
+.success.mid { color: #7a5600; }
+.success.high { color: #1b6b38; }
+.diff-e { color: #1b6b38; background: #e1f2e6; }
+.diff-m { color: #7a5600; background: #fcefc7; }
+.diff-h, .weak-tag { color: #a61b1b; background: #fbe3e3; }
 .grade { font-weight: 600; font-size: .9rem; }
 .grade.clean { color: #2e9d57; }
 .grade.slow { color: #b58500; }
@@ -299,12 +308,13 @@ a.title { color: inherit; text-decoration: underline; text-decoration-color: var
 .group-name { color: var(--fg); overflow-wrap: anywhere; }
 .group-stats { display: block; padding-left: 1.1em; font-size: .85rem; font-weight: 400; }
 .group .row .meta { justify-content: flex-start; }
+.facts dd .track { justify-content: flex-end; }
 .group .row .meta .due { margin-left: auto; }
 
 /* --- Карточка задачи --- */
 .problem-title { overflow-wrap: anywhere; }
 h2 { font-size: 1.1rem; margin: 1.25rem 0 .6rem; }
-.diff-badge { font-size: .75rem; font-weight: 700; border: 1px solid var(--border); border-radius: .3rem; padding: 0 .3rem; }
+.diff-badge { font-size: .75rem; font-weight: 700; border-radius: .3rem; padding: .05rem .35rem; }
 .facts { display: grid; gap: .3rem; }
 .facts div { display: flex; justify-content: space-between; gap: 1rem; }
 .facts dt { color: var(--muted); }

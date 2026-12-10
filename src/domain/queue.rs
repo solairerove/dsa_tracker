@@ -3,6 +3,7 @@
 use time::Date;
 
 use crate::domain::schedule::{Difficulty, Grade, Status, status};
+use crate::domain::success::Track;
 use crate::problems::leetcode_url;
 use crate::repo::{AppSettings, AttemptRow, ProblemState};
 
@@ -28,8 +29,12 @@ impl QueueItem {
         difficulty_letter(self.difficulty)
     }
 
-    pub fn bars(&self) -> Vec<&'static str> {
-        self.grades.iter().map(|g| grade_css(*g)).collect()
+    pub fn difficulty_css(&self) -> &'static str {
+        difficulty_css(self.difficulty)
+    }
+
+    pub fn track(&self) -> Track {
+        Track::new(&self.grades, None)
     }
 
     pub fn due_label(&self) -> String {
@@ -61,8 +66,12 @@ impl DoneItem {
         difficulty_letter(self.difficulty)
     }
 
-    pub fn bars(&self) -> Vec<&'static str> {
-        self.grades.iter().map(|g| grade_css(*g)).collect()
+    pub fn difficulty_css(&self) -> &'static str {
+        difficulty_css(self.difficulty)
+    }
+
+    pub fn track(&self) -> Track {
+        Track::new(&self.grades, None)
     }
 
     pub fn grade_name(&self) -> &'static str {
@@ -85,6 +94,19 @@ pub struct Counters {
     pub max_repeats_per_day: i32,
     pub total: usize,
     pub goal_total: i32,
+}
+
+impl Counters {
+    /// Пора повторить и ещё не сделано сегодня, включая перенесённое.
+    pub fn remaining(&self) -> usize {
+        self.overdue + self.today
+    }
+
+    /// Задач от цели, целые проценты вниз.
+    pub fn goal_pct(&self) -> usize {
+        let goal = usize::try_from(self.goal_total).unwrap_or(0);
+        (self.total * 100).checked_div(goal).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +132,15 @@ pub fn difficulty_letter(d: Difficulty) -> &'static str {
         Difficulty::Easy => "E",
         Difficulty::Medium => "M",
         Difficulty::Hard => "H",
+    }
+}
+
+/// CSS-класс бейджа сложности.
+pub fn difficulty_css(d: Difficulty) -> &'static str {
+    match d {
+        Difficulty::Easy => "diff-e",
+        Difficulty::Medium => "diff-m",
+        Difficulty::Hard => "diff-h",
     }
 }
 
@@ -495,6 +526,25 @@ mod tests {
     }
 
     #[test]
+    fn remaining_is_overdue_plus_today_without_done() {
+        let mut states = vec![old(1, -3), old(2, -1), old(3, 0), old(4, 1)];
+        states.push(problem(5, &[date!(2026 - 11 - 01), TODAY], due_in(0)));
+        let mut s = settings();
+        s.max_repeats_per_day = 2;
+        let c = build_today(&states, TODAY, &s).counters;
+        assert_eq!((c.remaining(), c.overdue, c.today), (3, 2, 1));
+    }
+
+    #[test]
+    fn goal_percent_rounds_down() {
+        let mut c = build_today(&[], TODAY, &settings()).counters;
+        for (total, goal, pct) in [(108, 250, 43), (2, 3, 66), (249, 250, 99), (5, 0, 0)] {
+            (c.total, c.goal_total) = (total, goal);
+            assert_eq!(c.goal_pct(), pct, "{total}/{goal}");
+        }
+    }
+
+    #[test]
     fn grades_become_bars() {
         let mut p = old(1, -1);
         p.steps = vec![
@@ -518,6 +568,6 @@ mod tests {
             },
         ];
         let v = build_today(&[p], TODAY, &settings());
-        assert_eq!(v.due[0].bars(), ["reset", "clean", "slow"]);
+        assert_eq!(v.due[0].track().bars, ["reset", "clean", "slow"]);
     }
 }

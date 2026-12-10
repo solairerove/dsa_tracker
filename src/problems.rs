@@ -3,6 +3,7 @@
 use time::Date;
 
 use crate::domain::schedule::{Difficulty, Grade};
+use crate::domain::success::{is_weak, success_pct};
 use crate::history::matches_query;
 use crate::repo::ProblemState;
 
@@ -33,6 +34,8 @@ pub enum Sort {
     Due,
     /// Сначала Reset, потом Slow, потом Clean; внутри — по дате повтора.
     Weakness,
+    /// По проценту успешности, худшие сначала.
+    Success,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,6 +43,8 @@ pub struct ProblemFilter {
     /// Только Overdue и Today.
     pub due_only: bool,
     /// Только с последней оценкой не Clean.
+    pub unclean_only: bool,
+    /// Только с тегом «слабая».
     pub weak_only: bool,
     /// Как в истории: число — точный номер, иначе подстрока названия.
     pub q: String,
@@ -126,7 +131,8 @@ pub fn build_groups(
             let mut rows: Vec<ProblemRow> = all
                 .into_iter()
                 .filter(|r| !filter.due_only || r.days_left <= 0)
-                .filter(|r| !filter.weak_only || r.last_grade != Grade::Clean)
+                .filter(|r| !filter.unclean_only || r.last_grade != Grade::Clean)
+                .filter(|r| !filter.weak_only || is_weak(&r.grades))
                 .filter(|r| matches_query(&filter.q, r.number, &r.title))
                 .collect();
             if rows.is_empty() {
@@ -137,6 +143,9 @@ pub fn build_groups(
                 Sort::Due => rows.sort_by_key(|r| (r.days_left, r.number)),
                 Sort::Weakness => {
                     rows.sort_by_key(|r| (weakness(r.last_grade), r.days_left, r.number))
+                }
+                Sort::Success => {
+                    rows.sort_by_key(|r| (success_pct(&r.grades), r.days_left, r.number))
                 }
             }
             Some(Group {
@@ -272,7 +281,7 @@ mod tests {
         assert_eq!((g[1].total, g[1].clean_pct, g[1].due), (5, 40, 3));
 
         let weak = ProblemFilter {
-            weak_only: true,
+            unclean_only: true,
             ..Default::default()
         };
         let g = groups(weak, Sort::Number);
@@ -282,10 +291,41 @@ mod tests {
 
         let both = ProblemFilter {
             due_only: true,
-            weak_only: true,
+            unclean_only: true,
             ..Default::default()
         };
         assert_eq!(numbers(&groups(both, Sort::Number)[0]), [14, 141]);
+    }
+
+    #[test]
+    fn weak_and_unclean_filters_differ() {
+        use Grade::*;
+        let with = |number, grades: &[Grade]| {
+            let mut state = p(number, "T", "Arrays", Clean, 1);
+            let step = state.steps[0];
+            state.steps = grades.iter().map(|g| Step { grade: *g, ..step }).collect();
+            state
+        };
+        let states = [
+            with(1, &[Reset, Slow, Clean]), // 33%: слабая, но последняя Clean
+            with(2, &[Clean, Clean, Slow]), // 66%: не слабая, последняя не Clean
+            with(3, &[Reset, Reset]),       // 0%, но всего две попытки
+        ];
+        let found = |filter| {
+            let g = build_groups(&states, &PATTERNS, TODAY, &filter, Sort::Success);
+            numbers(&g[0])
+        };
+        let weak = ProblemFilter {
+            weak_only: true,
+            ..Default::default()
+        };
+        assert_eq!(found(weak), [1]);
+        let unclean = ProblemFilter {
+            unclean_only: true,
+            ..Default::default()
+        };
+        assert_eq!(found(unclean), [3, 2]);
+        assert_eq!(found(ProblemFilter::default()), [3, 1, 2], "по успешности");
     }
 
     #[test]

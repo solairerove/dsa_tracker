@@ -53,7 +53,7 @@
       <span class="num">#{{ r.number }}</span>
       <a class="title" href="/problems/{{ r.number }}">{{ r.title }}</a>
       {% if let Some(u) = &r.url %}<a class="lc" href="{{ u }}" target="_blank" rel="noopener">LC ↗&#xFE0E;</a>{% endif %}
-      <span class="diff">{{ r.letter }}</span>
+      <span class="diff {{ r.difficulty_css }}">{{ r.letter }}</span>
       <span class="pat">{{ r.pattern }}</span>
     </div>
     <div class="meta hist-meta">
@@ -63,6 +63,7 @@
       <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
       <span>→ {{ r.interval }} дн</span>
     </div>
+    <div class="meta">{% let t = &r.track %}{% include "_track.html" %}</div>
     {% if !r.note.is_empty() %}
     <details class="hist-note">
       <summary>{{ r.note_short }}</summary>

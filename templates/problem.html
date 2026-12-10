@@ -3,12 +3,13 @@
 {% block content %}
 <h1 class="problem-title">#{{ number }} {{ title }}</h1>
 <p class="summary">
-  <span class="diff-badge">{{ letter }}</span> {{ pattern }}
+  <span class="diff-badge {{ difficulty_css }}">{{ letter }}</span> {{ pattern }}
   {% if let Some(u) = &leetcode %}
   · <a href="{{ u }}" target="_blank" rel="noopener">Открыть на LeetCode ↗</a>
   {% endif %}
 </p>
 <dl class="card facts">
+  <div><dt>Успешность</dt><dd>{% let t = &track %}{% include "_track.html" %}</dd></div>
   <div><dt>Интервал</dt><dd>{{ interval }} дн</dd></div>
   <div><dt>Повтор</dt><dd>{{ due }}</dd></div>
   <div><dt>Статус</dt><dd{% if overdue %} class="overdue"{% endif %}>{{ status }}</dd></div>

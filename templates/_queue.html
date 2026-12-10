@@ -1,10 +1,10 @@
 <div id="queue">
   <p class="summary">
-    просрочено <b>{{ q.view.counters.overdue }}</b> ·
-    сегодня <b>{{ q.view.counters.today }}</b> ·
+    осталось <b>{{ q.view.counters.remaining() }}</b>
+    (просрочено {{ q.view.counters.overdue }}, сегодня {{ q.view.counters.today }}) ·
     повторов <b>{{ q.view.counters.repeats_done_today }}/{{ q.view.counters.max_repeats_per_day }}</b> ·
     новых <b>{{ q.view.counters.new_today }}/{{ q.view.counters.new_per_day }}</b> ·
-    всего задач <b>{{ q.view.counters.total }}</b> из {{ q.view.counters.goal_total }}
+    задач <b>{{ q.view.counters.total }}/{{ q.view.counters.goal_total }}</b> ({{ q.view.counters.goal_pct() }}%)
   </p>
 
   {% if q.view.limit_reached() %}
@@ -39,7 +39,7 @@
       <li class="row">
         {% include "_head.html" %}
         <div class="meta">
-          <span class="bars">{% for b in item.bars() %}<i class="bar {{ b }}"></i>{% endfor %}</span>
+          {% let t = item.track() %}{% include "_track.html" %}
           <span class="due">{{ item.due_label() }}</span>
         </div>
       </li>
@@ -56,7 +56,7 @@
       <li class="row done">
         {% include "_head.html" %}
         <div class="meta">
-          <span class="bars">{% for b in item.bars() %}<i class="bar {{ b }}"></i>{% endfor %}</span>
+          {% let t = item.track() %}{% include "_track.html" %}
           <span class="grade {{ item.css() }}">{{ item.grade_name() }}</span>
           <span class="due">повтор через {{ item.interval }} дн</span>
           <form method="post" action="/attempts/{{ item.attempt_id }}/delete" hx-post="/attempts/{{ item.attempt_id }}/delete" hx-target="#queue" hx-swap="outerHTML">

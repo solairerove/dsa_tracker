@@ -11,11 +11,13 @@
       <option value="number">По номеру</option>
       <option value="due"{% if q.is_sort("due") %} selected{% endif %}>По дате повтора</option>
       <option value="weak"{% if q.is_sort("weak") %} selected{% endif %}>По слабости</option>
+      <option value="success"{% if q.is_sort("success") %} selected{% endif %}>По успешности</option>
     </select>
   </label>
   <div class="checks">
     <label><input type="checkbox" name="due" value="1"{% if q.due_only() %} checked{% endif %}> к повтору</label>
     <label><input type="checkbox" name="weak" value="1"{% if q.weak_only() %} checked{% endif %}> слабые</label>
+    <label><input type="checkbox" name="unclean" value="1"{% if q.unclean_only() %} checked{% endif %}> последняя не Clean</label>
   </div>
   <div class="filter-actions">
     <button type="submit">Применить</button>
@@ -38,10 +40,10 @@
       <div class="head">
         <span class="num">#{{ r.number }}</span>
         <a class="title" href="/problems/{{ r.number }}">{{ r.title }}</a>
-        <span class="diff">{{ r.letter }}</span>
+        <span class="diff {{ r.difficulty_css }}">{{ r.letter }}</span>
       </div>
       <div class="meta">
-        <span class="bars">{% for b in r.bars %}<i class="bar {{ b }}"></i>{% endfor %}</span>
+        {% let t = &r.track %}{% include "_track.html" %}
         <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
         <span class="due{% if r.overdue %} overdue{% endif %}">{{ r.label }}</span>
       </div>

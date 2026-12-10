@@ -9,9 +9,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use super::{AppState, Fail, difficulty_name, internal, parse_problem_fields, render};
 use dsa_tracker::csv_log::help_name;
 use dsa_tracker::domain::queue::{
-    difficulty_letter, grade_css, grade_name, last_note as latest_note,
+    difficulty_css, difficulty_letter, grade_css, grade_name, last_note as latest_note,
 };
-use dsa_tracker::domain::schedule::{Status, status};
+use dsa_tracker::domain::schedule::{Grade, Status, status};
+use dsa_tracker::domain::success::Track;
 use dsa_tracker::export::format_date;
 use dsa_tracker::problems::{
     ProblemFilter, Sort, build_groups, leetcode_url, repeat_label, slugify,
@@ -27,6 +28,7 @@ pub(super) struct ListQuery {
     sort: String,
     due: String,
     weak: String,
+    unclean: String,
     q: String,
 }
 
@@ -35,6 +37,7 @@ impl ListQuery {
         match self.sort.as_str() {
             "due" => Sort::Due,
             "weak" => Sort::Weakness,
+            "success" => Sort::Success,
             _ => Sort::Number,
         }
     }
@@ -47,8 +50,11 @@ impl ListQuery {
     fn weak_only(&self) -> bool {
         !self.weak.is_empty()
     }
+    fn unclean_only(&self) -> bool {
+        !self.unclean.is_empty()
+    }
     fn filtered(&self) -> bool {
-        self.due_only() || self.weak_only() || !self.q.trim().is_empty()
+        self.due_only() || self.weak_only() || self.unclean_only() || !self.q.trim().is_empty()
     }
 }
 
@@ -56,7 +62,8 @@ struct RowView {
     number: i32,
     title: String,
     letter: &'static str,
-    bars: Vec<&'static str>,
+    difficulty_css: &'static str,
+    track: Track,
     grade: &'static str,
     grade_css: &'static str,
     label: String,
@@ -90,6 +97,7 @@ async fn list_page(state: &AppState, q: ListQuery) -> Result<ProblemsPage, Fail>
     let filter = ProblemFilter {
         due_only: q.due_only(),
         weak_only: q.weak_only(),
+        unclean_only: q.unclean_only(),
         q: q.q.clone(),
     };
     let groups: Vec<GroupView> = build_groups(&states, &names, today, &filter, q.sort_by())
@@ -106,7 +114,8 @@ async fn list_page(state: &AppState, q: ListQuery) -> Result<ProblemsPage, Fail>
                     number: r.number,
                     title: r.title,
                     letter: difficulty_letter(r.difficulty),
-                    bars: r.grades.iter().map(|g| grade_css(*g)).collect(),
+                    difficulty_css: difficulty_css(r.difficulty),
+                    track: Track::new(&r.grades, None),
                     grade: grade_name(r.last_grade),
                     grade_css: grade_css(r.last_grade),
                     label: repeat_label(r.days_left),
@@ -181,6 +190,8 @@ struct ProblemPage {
     number: i32,
     title: String,
     letter: &'static str,
+    difficulty_css: &'static str,
+    track: Track,
     pattern: String,
     /// `None`, если из названия slug не получается.
     leetcode: Option<String>,
@@ -252,6 +263,11 @@ async fn card_page(
         number,
         title: info.title,
         letter: difficulty_letter(info.difficulty),
+        difficulty_css: difficulty_css(info.difficulty),
+        track: Track::new(
+            &p.steps.iter().map(|s| s.grade).collect::<Vec<Grade>>(),
+            None,
+        ),
         pattern: info.pattern,
         leetcode,
         interval: last.interval,

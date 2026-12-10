@@ -20,8 +20,11 @@ use crate::assets;
 use crate::auth::{self, LoginLimiter};
 use dsa_tracker::csv_log::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::clock::today_in;
-use dsa_tracker::domain::queue::{TodayView, build_today, grade_css, grade_name};
+use dsa_tracker::domain::queue::{
+    TodayView, build_today, difficulty_css, difficulty_letter, grade_css, grade_name,
+};
 use dsa_tracker::domain::schedule::{Difficulty, Grade, Help};
+use dsa_tracker::domain::success::Track;
 use dsa_tracker::export;
 use dsa_tracker::history::{self, HistoryEntry, HistoryFilter, PAGE_SIZE};
 use dsa_tracker::import::{self, ImportError, ImportPlan};
@@ -129,6 +132,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/login", get(auth::login_page).post(auth::login_submit))
         .route("/static/{file}", get(assets::serve))
+        .route("/favicon.ico", get(assets::favicon_ico))
         .merge(protected)
         .layer(middleware::from_fn(auth::csrf_guard))
         .with_state(state)
@@ -705,6 +709,8 @@ struct HistRow {
     title: String,
     url: Option<String>,
     letter: &'static str,
+    difficulty_css: &'static str,
+    track: Track,
     pattern: String,
     minutes: i32,
     help: &'static str,
@@ -718,10 +724,11 @@ struct HistRow {
 }
 
 impl HistRow {
-    fn new(e: &HistoryEntry, is_last_attempt: bool, back: &str) -> Self {
+    /// `grades` — оценки всех попыток задачи по порядку.
+    fn new(e: &HistoryEntry, grades: &[Grade], back: &str) -> Self {
         let date = export::format_date(e.date);
         let mut confirm = format!("Удалить попытку {date} по задаче #{}?", e.number);
-        if is_last_attempt {
+        if grades.len() == 1 {
             confirm.push_str(" Это последняя попытка — задача тоже удалится.");
         }
         let note = e.note.clone().unwrap_or_default();
@@ -731,11 +738,9 @@ impl HistRow {
             number: e.number,
             title: e.title.clone(),
             url: e.url.clone(),
-            letter: match e.difficulty {
-                Difficulty::Easy => "E",
-                Difficulty::Medium => "M",
-                Difficulty::Hard => "H",
-            },
+            letter: difficulty_letter(e.difficulty),
+            difficulty_css: difficulty_css(e.difficulty),
+            track: Track::new(grades, Some(e.attempt_no - 1)),
             pattern: e.pattern.clone(),
             minutes: e.minutes,
             help: help_name(e.help),
@@ -815,15 +820,15 @@ async fn history_page(state: &AppState, q: HistoryQuery) -> Result<HistoryPage, 
             format!("/history?{}", parts.join("&"))
         }
     };
-    let attempts_per_problem: std::collections::HashMap<i32, usize> = states
+    let grades: std::collections::HashMap<i32, Vec<Grade>> = states
         .iter()
-        .map(|p| (p.number, p.attempts.len()))
+        .map(|p| (p.number, p.steps.iter().map(|s| s.grade).collect()))
         .collect();
     let rows = found[page.range.clone()]
         .iter()
         .map(|e| {
-            let last = attempts_per_problem.get(&e.number) == Some(&1);
-            HistRow::new(e, last, &back)
+            let all = grades.get(&e.number).map_or(&[][..], Vec::as_slice);
+            HistRow::new(e, all, &back)
         })
         .collect();
     Ok(HistoryPage {
@@ -1619,9 +1624,13 @@ mod tests {
             due: time::macros::date!(2026 - 08 - 06),
             url: None,
         };
-        let r = HistRow::new(&e, true, "page=2");
+        let r = HistRow::new(&e, &[Grade::Clean], "page=2");
         assert!(r.confirm.contains("задача тоже удалится"), "{}", r.confirm);
-        assert!(!HistRow::new(&e, false, "").confirm.contains("задача"));
+        assert!(
+            !HistRow::new(&e, &[Grade::Clean; 2], "")
+                .confirm
+                .contains("задача")
+        );
         assert_eq!(r.edit_url, "/attempts/5/edit?page=2");
         assert_eq!(r.note_short.chars().count(), NOTE_PREVIEW + 1);
         assert_eq!(r.letter, "H");
@@ -2123,7 +2132,10 @@ mod tests {
         let row = row_from(&html, "<li class=\"row done\">");
         assert!(row.contains("#1</span>"), "{row}");
         assert!(row.contains("leetcode.com/problems/two-sum/"), "{row}");
-        assert!(row.contains("<span class=\"diff\">M</span>"), "{row}");
+        assert!(
+            row.contains("<span class=\"diff diff-m\">M</span>"),
+            "{row}"
+        );
         assert!(
             row.contains(&format!(
                 "<span class=\"pat\">{}</span>",
@@ -2653,7 +2665,7 @@ mod tests {
         );
         assert!(html.contains(r#"name="goal_total" value="300""#), "{html}");
         let html = body(c.get("/").await).await;
-        assert!(html.contains("из 300"), "{html}");
+        assert!(html.contains("задач <b>1/300</b> (0%)"), "{html}");
     }
 
     #[sqlx::test]
@@ -2824,5 +2836,127 @@ mod tests {
         assert!(body(resp).await.contains("в паттерне есть задачи"));
         assert_eq!(first_pattern(&pool).await, id);
         assert_eq!(count(&pool, "problems").await, 1);
+    }
+
+    #[tokio::test]
+    async fn favicon_ico_redirects_and_icons_are_immutable() {
+        let resp = get_path("/favicon.ico").await;
+        assert_eq!(resp.status(), StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(location(&resp), assets::favicon_url());
+        for (url, kind) in [
+            (assets::favicon_url(), "image/svg+xml"),
+            (assets::touch_icon_url(), "image/png"),
+        ] {
+            let resp = get_path(url).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{url}");
+            assert_eq!(resp.headers()["content-type"], kind);
+            assert!(
+                resp.headers()["cache-control"]
+                    .to_str()
+                    .unwrap()
+                    .contains("immutable")
+            );
+        }
+        let html = body(get_path("/login").await).await;
+        let icon = format!(
+            "<link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">",
+            assets::favicon_url()
+        );
+        assert!(html.contains(&icon), "{html}");
+        assert!(html.contains(assets::touch_icon_url()), "{html}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn badge_success_and_weak_tag_on_pages(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_overdue(&pool).await;
+        // К Clean из seed_overdue — ещё два срыва: 33%, три попытки.
+        add_attempt(&pool, "2026-11-02", 5, "Solution").await;
+        add_attempt(&pool, "2026-11-03", 5, "Solution").await;
+        let c = Client::new(pool, NOON).await;
+        let badge = "<span class=\"diff diff-m\">M</span>";
+        let pct = "<span class=\"success low\">33%</span>";
+        let tag = "<span class=\"weak-tag\">слабая</span>";
+        for path in ["/", "/history", "/problems"] {
+            let html = body(c.get(path).await).await;
+            let row = row_from(&html, "<li class=\"row\">");
+            for part in [badge, pct, tag] {
+                assert!(row.contains(part), "{path} {part}: {row}");
+            }
+        }
+        let card = body(c.get("/problems/1").await).await;
+        assert!(card.contains("diff-badge diff-m"), "{card}");
+        assert!(card.contains(pct) && card.contains(tag), "{card}");
+
+        // История: новые сверху, в каждой строке все три полоски, выделена своя.
+        let html = body(c.get("/history").await).await;
+        let rows: Vec<&str> = html.split("<li class=\"row\">").skip(1).collect();
+        assert_eq!(rows.len(), 3);
+        for (row, bars) in rows.iter().zip([
+            ["clean", "reset", "reset current"],
+            ["clean", "reset current", "reset"],
+            ["clean current", "reset", "reset"],
+        ]) {
+            let expected: String = bars
+                .iter()
+                .map(|b| format!("<i class=\"bar {b}\"></i>"))
+                .collect();
+            assert!(row.contains(&expected), "{expected}: {row}");
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn weak_and_unclean_filters(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_tasks(&pool, 2).await; // обе: одна Clean
+        // №1: Clean, Reset, Reset, затем снова Clean — 50%, не слабая и последняя Clean.
+        // №2: Clean, Reset, Reset — слабая и последняя не Clean.
+        for (n, date, help) in [
+            (1, "2026-11-02", "Solution"),
+            (1, "2026-11-03", "Solution"),
+            (1, "2026-11-04", "None"),
+            (2, "2026-11-02", "Solution"),
+            (2, "2026-11-03", "Solution"),
+        ] {
+            sqlx::query(
+                "INSERT INTO attempts (problem, solved_on, minutes, help)
+                 VALUES ($1, $2::date, 5, $3::help_kind)",
+            )
+            .bind(n)
+            .bind(date)
+            .bind(help)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // №3: единственная попытка Reset — последняя не Clean, но не слабая.
+        sqlx::query(
+            "INSERT INTO problems (number, title, difficulty, pattern_id)
+             SELECT 3, 'Task 3', 'Hard', pattern_id FROM problems WHERE number = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO attempts (problem, solved_on, minutes, help)
+             VALUES (3, '2026-11-01', 5, 'Solution')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let c = Client::new(pool, NOON).await;
+        for (query, shown) in [
+            ("weak=1", vec![2]),
+            ("unclean=1", vec![2, 3]),
+            ("sort=success", vec![1, 2, 3]),
+        ] {
+            let html = body(c.get(&format!("/problems?{query}")).await).await;
+            let found: Vec<i32> = (1..=3)
+                .filter(|n| html.contains(&format!("#{n}</span>")))
+                .collect();
+            assert_eq!(found, shown, "{query}: {html}");
+        }
     }
 }
