@@ -49,25 +49,31 @@
   var fields = ['title', 'difficulty', 'pattern'].map(function (id) { return document.getElementById(id); });
   var hint = document.getElementById('hint');
   var note = document.querySelector('textarea[name=note]');
-  var locked = false, seq = 0;
+  var locked = false, seq = 0, timer, looked = null;
   var autoNote = note.hasAttribute('data-auto') ? note.value : null;
   function lock(on) {
     fields.forEach(function (el) { el.disabled = on; });
     hint.textContent = on ? 'Задача уже есть — запишется новая попытка.' : '';
     locked = on;
   }
-  function unlock() {
+  // Убирает всё, что подставлено скриптом (или сервером); набранное руками не трогает.
+  function clearAuto() {
     if (locked) fields.forEach(function (el) { el.value = ''; });
     lock(false);
+    if (autoNote !== null && note.value === autoNote) note.value = '';
+    autoNote = null;
   }
   function lookup() {
+    clearTimeout(timer);
+    if (num.value === looked) return;
+    looked = num.value;
     var n = parseInt(num.value, 10), my = ++seq;
-    if (!(n >= 1)) { unlock(); return; }
+    if (!(n >= 1)) { clearAuto(); return; }
     fetch('/api/problems/' + n, { headers: { Accept: 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (p) {
         if (my !== seq) return;
-        if (!p) { unlock(); return; }
+        if (!p) { clearAuto(); return; }
         fields[0].value = p.title;
         fields[1].value = p.difficulty;
         fields[2].value = String(p.pattern_id);
@@ -78,9 +84,18 @@
           note.value = autoNote;
         }
       })
-      .catch(function () {});
+      .catch(function () { if (my === seq) looked = null; });
   }
-  num.addEventListener('input', lookup);
+  num.addEventListener('input', function () {
+    // Подстановка прежнего номера устаревает сразу, а новый ищем, когда ввод закончен.
+    ++seq;
+    looked = null;
+    clearTimeout(timer);
+    clearAuto();
+    timer = setTimeout(lookup, 300);
+  });
+  num.addEventListener('change', lookup);
+  num.addEventListener('blur', lookup);
   if (num.value) lookup();
 })();
 </script>
