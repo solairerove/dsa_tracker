@@ -1,9 +1,9 @@
 //! Тесты импорта с БД. Нужен Postgres:
 //! `docker compose up -d && cargo test -- --include-ignored`
 
-use std::collections::HashMap;
+mod common;
 
-use dsa_tracker::csv_log::{LogRow, parse_record, parse_reference, read_records};
+use dsa_tracker::csv_log::{LogRow, read_records};
 use dsa_tracker::import::{apply_import, parse_csv, plan_import};
 use dsa_tracker::repo::{load_problem_states, load_settings};
 use sqlx::PgPool;
@@ -47,45 +47,42 @@ async fn imported_schedule_matches_fixture(pool: PgPool) {
     assert_eq!(plan.new_attempts, total_records);
     assert_eq!(plan.duplicates, 0);
 
-    // эталоны по задаче в порядке файла; в БД порядок (solved_on, id),
-    // а id растёт в порядке файла → та же стабильная сортировка по дате.
-    let mut refs: HashMap<i32, Vec<(time::Date, dsa_tracker::csv_log::Reference)>> = HashMap::new();
-    for rec in &records {
-        let row = parse_record(rec).unwrap();
-        refs.entry(row.number)
-            .or_default()
-            .push((row.date, parse_reference(rec).unwrap()));
-    }
-    for v in refs.values_mut() {
-        v.sort_by_key(|(d, _)| *d);
-    }
+    // снапшот по задаче; в БД порядок (solved_on, id), в снапшоте — та же стабильная
+    // сортировка по дате (id растёт в порядке файла).
+    let want = common::load_snapshot();
 
     let settings = load_settings(&pool).await.unwrap();
     let states = load_problem_states(&pool, &settings.schedule)
         .await
         .unwrap();
-    assert_eq!(states.len(), refs.len());
+    assert_eq!(states.len(), want.len());
 
-    let (mut total, mut matched) = (0, 0);
+    let mut total = 0;
     for st in &states {
-        let want = &refs[&st.number];
+        let want = &want[&st.number];
         assert_eq!(st.attempts.len(), want.len(), "#{}", st.number);
-        for ((a, step), (date, r)) in st.attempts.iter().zip(&st.steps).zip(want) {
+        for ((a, step), snap) in st.attempts.iter().zip(&st.steps).zip(want) {
             total += 1;
-            if a.solved_on == *date
-                && step.grade == r.grade
-                && step.prev == r.prev
-                && step.interval == r.interval
-                && step.due == r.review_on
-            {
-                matched += 1;
-            } else {
-                eprintln!("#{} {date}: расхождение", st.number);
-            }
+            assert_eq!(
+                (
+                    a.solved_on.to_string(),
+                    format!("{:?}", step.grade),
+                    step.prev,
+                    step.interval,
+                    step.due.to_string()
+                ),
+                (
+                    snap.date.clone(),
+                    snap.grade.clone(),
+                    snap.prev,
+                    snap.interval,
+                    snap.due.clone()
+                ),
+                "#{}",
+                st.number
+            );
         }
     }
-    println!("{matched}/{total} совпало");
-    assert_eq!(matched, total);
     assert_eq!(total, total_records);
 }
 

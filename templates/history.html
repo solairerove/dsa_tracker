@@ -23,7 +23,6 @@
     <select name="grade">
       <option value="">Все</option>
       <option value="Clean"{% if q.is_grade("Clean") %} selected{% endif %}>Clean</option>
-      <option value="Slow"{% if q.is_grade("Slow") %} selected{% endif %}>Slow</option>
       <option value="Reset"{% if q.is_grade("Reset") %} selected{% endif %}>Reset</option>
     </select>
   </label>

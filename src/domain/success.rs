@@ -70,7 +70,7 @@ mod tests {
 
     fn share(clean: usize, total: usize) -> Vec<Grade> {
         let mut v = vec![Clean; clean];
-        v.resize(total, Slow);
+        v.resize(total, Reset);
         v
     }
 
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn current_bar_is_marked() {
-        let t = Track::new(&[Reset, Clean, Slow], Some(1));
-        assert_eq!(t.bars, ["reset", "clean current", "slow"]);
+        let t = Track::new(&[Reset, Clean, Reset], Some(1));
+        assert_eq!(t.bars, ["reset", "clean current", "reset"]);
     }
 }

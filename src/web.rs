@@ -23,7 +23,7 @@ use dsa_tracker::domain::clock::today_in;
 use dsa_tracker::domain::queue::{
     TodayView, build_today, difficulty_css, difficulty_letter, grade_css, grade_name,
 };
-use dsa_tracker::domain::schedule::{Difficulty, Grade, Help};
+use dsa_tracker::domain::schedule::{Difficulty, Grade, Help, ScheduleSettings};
 use dsa_tracker::domain::success::Track;
 use dsa_tracker::export;
 use dsa_tracker::history::{self, HistoryEntry, HistoryFilter, PAGE_SIZE};
@@ -235,20 +235,34 @@ fn is_htmx(headers: &HeaderMap) -> bool {
     headers.contains_key("hx-request")
 }
 
-/// Оценка и интервал попытки по её id.
-fn find_step(states: &[ProblemState], attempt_id: i64) -> Option<(Grade, i32)> {
-    states.iter().find_map(|p| {
-        let i = p.attempts.iter().position(|a| a.id == attempt_id)?;
-        Some((p.steps[i].grade, p.steps[i].interval))
-    })
-}
-
-fn saved_toast(states: &[ProblemState], attempt_id: i64) -> Option<Toast> {
-    let (grade, interval) = find_step(states, attempt_id)?;
-    Some(Toast {
-        text: format!(
+/// Текст тоста о записанной попытке. Для Reset «Сам» сверх лимита поясняем причину.
+fn saved_text(grade: Grade, help: Help, limit: i32, interval: i32) -> String {
+    if grade == Grade::Reset && help == Help::None {
+        format!("Записано: Reset (дольше лимита {limit} мин), повтор через {interval} дн")
+    } else {
+        format!(
             "Записано: {}, повтор через {interval} дн",
             grade_name(grade)
+        )
+    }
+}
+
+fn saved_toast(
+    states: &[ProblemState],
+    settings: &ScheduleSettings,
+    attempt_id: i64,
+) -> Option<Toast> {
+    let (p, i) = states.iter().find_map(|p| {
+        let i = p.attempts.iter().position(|a| a.id == attempt_id)?;
+        Some((p, i))
+    })?;
+    let (step, a) = (&p.steps[i], &p.attempts[i]);
+    Some(Toast {
+        text: saved_text(
+            step.grade,
+            a.help,
+            settings.limit(p.difficulty),
+            step.interval,
         ),
         error: false,
         undo_id: Some(attempt_id),
@@ -267,12 +281,12 @@ fn message(text: impl Into<String>, error: bool) -> Option<Toast> {
 async fn queue_ctx(
     state: &AppState,
     oob: bool,
-    toast: impl FnOnce(&[ProblemState]) -> Option<Toast>,
+    toast: impl FnOnce(&[ProblemState], &ScheduleSettings) -> Option<Toast>,
 ) -> Result<QueueCtx, Fail> {
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
     let states = load_problem_states(&state.pool, &settings.schedule).await?;
-    let toast = toast(&states);
+    let toast = toast(&states, &settings.schedule);
     Ok(QueueCtx {
         view: build_today(&states, today, &settings),
         today: today.to_string(),
@@ -287,8 +301,8 @@ struct TodayQuery {
 }
 
 async fn today(State(state): State<AppState>, Query(q): Query<TodayQuery>) -> Response {
-    let ctx = queue_ctx(&state, false, |states| {
-        q.saved.and_then(|id| saved_toast(states, id))
+    let ctx = queue_ctx(&state, false, |states, sch| {
+        q.saved.and_then(|id| saved_toast(states, sch, id))
     })
     .await;
     match ctx {
@@ -426,7 +440,7 @@ async fn save_attempt(state: &AppState, form: &AttemptForm) -> Result<i64, Fail>
 }
 
 async fn htmx_queue(state: &AppState, toast: Option<Toast>) -> Response {
-    match queue_ctx(state, true, |_| toast).await {
+    match queue_ctx(state, true, |_, _| toast).await {
         Ok(q) => render(QueueFragment { q }),
         Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
     }
@@ -504,7 +518,7 @@ async fn post_attempt(
     let htmx = is_htmx(&headers);
     match save_attempt(&state, &form).await {
         Ok(id) if htmx => {
-            let ctx = queue_ctx(&state, true, |states| saved_toast(states, id)).await;
+            let ctx = queue_ctx(&state, true, |states, sch| saved_toast(states, sch, id)).await;
             match ctx {
                 Ok(q) => render(QueueFragment { q }),
                 Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
@@ -1575,7 +1589,7 @@ mod tests {
         let q = HistoryQuery {
             pattern: "Arrays".into(),
             difficulty: "Hard".into(),
-            grade: "Slow".into(),
+            grade: "Reset".into(),
             from: "2026-08-01".into(),
             to: "31.08.2026".into(),
             q: "14".into(),
@@ -1584,7 +1598,7 @@ mod tests {
         let (f, errors) = q.filter();
         assert_eq!(f.pattern.as_deref(), Some("Arrays"));
         assert_eq!(f.difficulty, Some(Difficulty::Hard));
-        assert_eq!(f.grade, Some(Grade::Slow));
+        assert_eq!(f.grade, Some(Grade::Reset));
         assert_eq!(f.from, Some(time::macros::date!(2026 - 08 - 01)));
         assert_eq!(f.to, None);
         assert_eq!(errors.len(), 1);
@@ -1792,9 +1806,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         let loc = location(&resp);
         assert!(loc.starts_with("/?saved="), "{loc}");
-        // 40 мин > лимита Medium (25) → Slow; prev 3 → round(4.5) = 5.
+        // 40 мин > лимита Medium (25) → Reset; prev 3 → round(3 / 3.5) = 1 → пол 3.
         let html = body(c.get(&loc).await).await;
-        assert!(html.contains("Записано: Slow, повтор через 5 дн"), "{html}");
+        assert!(
+            html.contains("Записано: Reset (дольше лимита 25 мин), повтор через 3 дн"),
+            "{html}"
+        );
         let note: Option<String> =
             sqlx::query_scalar("SELECT note FROM attempts ORDER BY id DESC LIMIT 1")
                 .fetch_one(&pool)
@@ -2301,17 +2318,17 @@ mod tests {
     async fn history_lists_newest_first_and_filters(pool: PgPool) {
         seed(&pool, "UTC").await;
         seed_overdue(&pool).await;
-        add_attempt(&pool, "2026-11-04", 40, "None").await; // Slow
+        add_attempt(&pool, "2026-11-04", 40, "None").await; // Reset (дольше лимита)
         let c = Client::new(pool.clone(), NOON).await;
         let html = body(c.get("/history").await).await;
         assert!(html.contains("Найдено <b>2</b> из 2"), "{html}");
         assert!(html.find("04.11.2026").unwrap() < html.find("01.11.2026").unwrap());
 
-        let html = body(c.get("/history?grade=Slow").await).await;
+        let html = body(c.get("/history?grade=Reset").await).await;
         assert!(html.contains("Найдено <b>1</b> из 2"), "{html}");
         assert!(html.contains("04.11.2026") && !html.contains("01.11.2026"));
         assert!(
-            html.contains("<option value=\"Slow\" selected>"),
+            html.contains("<option value=\"Reset\" selected>"),
             "значения сохраняются"
         );
 
@@ -2456,7 +2473,7 @@ mod tests {
     async fn problem_card_shows_attempts_and_note(pool: PgPool) {
         seed(&pool, "UTC").await;
         seed_overdue(&pool).await;
-        add_attempt(&pool, "2026-11-04", 40, "None").await; // Slow, prev 3 → 5
+        add_attempt(&pool, "2026-11-04", 40, "None").await; // Reset, prev 3 → 3
         sqlx::query("UPDATE attempts SET note = E'hash map\\nO(n)' WHERE minutes = 10")
             .execute(&pool)
             .await
@@ -2473,9 +2490,9 @@ mod tests {
             ),
             "{html}"
         );
-        assert!(content.contains("<dd>5 дн</dd>"), "{html}");
-        assert!(content.contains("<dd>09.11.2026</dd>"), "{html}");
-        assert!(content.contains("Просрочено 27 дн"), "{html}");
+        assert!(content.contains("<dd>3 дн</dd>"), "{html}");
+        assert!(content.contains("<dd>07.11.2026</dd>"), "{html}");
+        assert!(content.contains("Просрочено 29 дн"), "{html}");
         assert!(content.contains("big-note\">hash map\nO(n)</p>"), "{html}");
         assert!(content.find("01.11.2026").unwrap() < content.find("04.11.2026").unwrap());
         assert!(content.contains("ret=/problems/1\">Изменить"), "{html}");
@@ -2523,7 +2540,7 @@ mod tests {
         assert_eq!(location(&resp), "/problems/1");
         assert_eq!(slug().await.as_deref(), Some("two-sum-x"));
         let html = body(c.get("/problems/1").await).await;
-        assert!(html.contains("grade slow\">Slow"), "20 > 15: {html}");
+        assert!(html.contains("grade reset\">Reset"), "20 > 15: {html}");
         assert!(!html.contains("grade clean\">Clean"), "{html}");
         assert!(html.contains("leetcode.com/problems/two-sum-x/"), "{html}");
         let json = body(c.get("/export.json").await).await;
@@ -2620,7 +2637,7 @@ mod tests {
             ("reset_interval", "2"),
             ("max_interval", "60"),
             ("clean_multiplier", "3.5"),
-            ("slow_multiplier", "1.5"),
+            ("clean_multiplier_hard", "2.5"),
             ("notes_divider", "3.5"),
             ("max_repeats_per_day", "8"),
             ("new_per_day", "2"),
@@ -2685,7 +2702,7 @@ mod tests {
         let html = body(resp).await;
         for text in [
             "Целое число от 1",
-            "Число больше 0",
+            "Число не меньше 1",
             "Не меньше минимального интервала",
             "Неизвестный часовой пояс",
             r#"name="goal_total" value="300""#,

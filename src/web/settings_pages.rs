@@ -40,7 +40,7 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
     let f = form;
     vec![
         FieldGroup {
-            title: "Лимиты времени, мин (дольше — Slow)",
+            title: "Лимиты времени, мин (дольше — Reset)",
             fields: vec![
                 field("limit_easy", "Easy", "", &f.limit_easy, false),
                 field("limit_medium", "Medium", "", &f.limit_medium, false),
@@ -79,10 +79,10 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
                     true,
                 ),
                 field(
-                    "slow_multiplier",
-                    "Множитель за Slow",
+                    "clean_multiplier_hard",
+                    "Множитель за Clean (Hard)",
                     "",
-                    &f.slow_multiplier,
+                    &f.clean_multiplier_hard,
                     true,
                 ),
                 field(

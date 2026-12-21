@@ -19,7 +19,7 @@ pub struct SettingsForm {
     pub reset_interval: String,
     pub max_interval: String,
     pub clean_multiplier: String,
-    pub slow_multiplier: String,
+    pub clean_multiplier_hard: String,
     pub notes_divider: String,
     pub max_repeats_per_day: String,
     pub new_per_day: String,
@@ -39,7 +39,7 @@ impl From<&AppSettings> for SettingsForm {
             reset_interval: c.reset_interval.to_string(),
             max_interval: c.max_interval.to_string(),
             clean_multiplier: c.clean_multiplier.to_string(),
-            slow_multiplier: c.slow_multiplier.to_string(),
+            clean_multiplier_hard: c.clean_multiplier_hard.to_string(),
             notes_divider: c.notes_divider.to_string(),
             max_repeats_per_day: s.max_repeats_per_day.to_string(),
             new_per_day: s.new_per_day.to_string(),
@@ -60,12 +60,13 @@ fn whole(errors: &mut FieldErrors, field: &'static str, value: &str) -> i32 {
     }
 }
 
-/// Дробное > 0; запятая принимается наравне с точкой.
-fn positive(errors: &mut FieldErrors, field: &'static str, value: &str) -> f64 {
+/// Дробное ≥ 1 (множители и делитель: меньше 1 интервал не рос бы или вылезал за потолок);
+/// запятая принимается наравне с точкой.
+fn at_least_one(errors: &mut FieldErrors, field: &'static str, value: &str) -> f64 {
     match value.trim().replace(',', ".").parse::<f64>() {
-        Ok(x) if x.is_finite() && x > 0.0 => x,
+        Ok(x) if x.is_finite() && x >= 1.0 => x,
         _ => {
-            errors.insert(field, "Число больше 0".into());
+            errors.insert(field, "Число не меньше 1".into());
             0.0
         }
     }
@@ -82,9 +83,13 @@ impl SettingsForm {
             min_interval: whole(&mut e, "min_interval", &self.min_interval),
             reset_interval: whole(&mut e, "reset_interval", &self.reset_interval),
             max_interval: whole(&mut e, "max_interval", &self.max_interval),
-            clean_multiplier: positive(&mut e, "clean_multiplier", &self.clean_multiplier),
-            slow_multiplier: positive(&mut e, "slow_multiplier", &self.slow_multiplier),
-            notes_divider: positive(&mut e, "notes_divider", &self.notes_divider),
+            clean_multiplier: at_least_one(&mut e, "clean_multiplier", &self.clean_multiplier),
+            clean_multiplier_hard: at_least_one(
+                &mut e,
+                "clean_multiplier_hard",
+                &self.clean_multiplier_hard,
+            ),
+            notes_divider: at_least_one(&mut e, "notes_divider", &self.notes_divider),
         };
         let settings = AppSettings {
             max_repeats_per_day: whole(&mut e, "max_repeats_per_day", &self.max_repeats_per_day),
@@ -100,6 +105,12 @@ impl SettingsForm {
             && c.min_interval > c.max_interval
         {
             e.insert("max_interval", "Не меньше минимального интервала".into());
+        }
+        if !e.contains_key("reset_interval")
+            && !e.contains_key("max_interval")
+            && c.reset_interval > c.max_interval
+        {
+            e.insert("reset_interval", "Не больше максимального интервала".into());
         }
         if !zones.contains(&settings.timezone) {
             e.insert("timezone", "Неизвестный часовой пояс".into());
@@ -193,19 +204,36 @@ mod tests {
     }
 
     #[test]
-    fn multipliers_and_divider_must_be_positive() {
+    fn multipliers_and_divider_must_be_at_least_one() {
         let fields: [(&str, Field); 3] = [
             ("clean_multiplier", |f| &mut f.clean_multiplier),
-            ("slow_multiplier", |f| &mut f.slow_multiplier),
+            ("clean_multiplier_hard", |f| &mut f.clean_multiplier_hard),
             ("notes_divider", |f| &mut f.notes_divider),
         ];
         for (name, field) in fields {
-            for bad in ["", "0", "-2", "abc", "inf", "NaN"] {
+            for bad in ["", "0", "0.5", "0.99", "-2", "abc", "inf", "NaN"] {
                 let got = errors(|f| *field(f) = bad.into());
                 assert_eq!(got, [name], "{name}={bad:?}");
             }
-            assert!(errors(|f| *field(f) = "0.5".into()).is_empty());
+            assert!(errors(|f| *field(f) = "1".into()).is_empty());
+            assert!(errors(|f| *field(f) = "1,5".into()).is_empty());
         }
+    }
+
+    #[test]
+    fn reset_interval_must_not_exceed_max_interval() {
+        assert_eq!(
+            errors(|f| {
+                f.reset_interval = "61".into();
+            }),
+            ["reset_interval"]
+        );
+        assert!(
+            errors(|f| {
+                f.reset_interval = "60".into();
+            })
+            .is_empty()
+        );
     }
 
     #[test]

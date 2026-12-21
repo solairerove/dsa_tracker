@@ -147,7 +147,6 @@ pub fn difficulty_css(d: Difficulty) -> &'static str {
 pub fn grade_name(g: Grade) -> &'static str {
     match g {
         Grade::Clean => "Clean",
-        Grade::Slow => "Slow",
         Grade::Reset => "Reset",
     }
 }
@@ -155,7 +154,6 @@ pub fn grade_name(g: Grade) -> &'static str {
 pub fn grade_css(g: Grade) -> &'static str {
     match g {
         Grade::Clean => "clean",
-        Grade::Slow => "slow",
         Grade::Reset => "reset",
     }
 }
@@ -561,13 +559,13 @@ mod tests {
                 due: due_in(-1),
             },
             Step {
-                grade: Grade::Slow,
+                grade: Grade::Reset,
                 prev: 7,
                 interval: 10,
                 due: due_in(-1),
             },
         ];
         let v = build_today(&[p], TODAY, &settings());
-        assert_eq!(v.due[0].track().bars, ["reset", "clean", "slow"]);
+        assert_eq!(v.due[0].track().bars, ["reset", "clean", "reset"]);
     }
 }

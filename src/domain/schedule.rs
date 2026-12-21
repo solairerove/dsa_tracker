@@ -19,7 +19,6 @@ pub enum Help {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
     Clean,
-    Slow,
     Reset,
 }
 
@@ -41,7 +40,8 @@ pub struct ScheduleSettings {
     pub reset_interval: i32,
     pub max_interval: i32,
     pub clean_multiplier: f64,
-    pub slow_multiplier: f64,
+    /// Множитель Clean для задач Hard.
+    pub clean_multiplier_hard: f64,
     pub notes_divider: f64,
 }
 
@@ -55,7 +55,7 @@ impl Default for ScheduleSettings {
             reset_interval: 2,
             max_interval: 60,
             clean_multiplier: 3.5,
-            slow_multiplier: 1.5,
+            clean_multiplier_hard: 2.5,
             notes_divider: 3.5,
         }
     }
@@ -92,26 +92,38 @@ fn round_days(x: f64) -> i32 {
     x.round() as i32
 }
 
+/// Не уложился в лимит (без подсказок) = провал, как и любая подсказка.
 fn grade(a: &AttemptInput, limit: i32) -> Grade {
-    if a.help != Help::None {
-        Grade::Reset
-    } else if a.minutes > limit {
-        Grade::Slow
-    } else {
+    if a.help == Help::None && a.minutes <= limit {
         Grade::Clean
+    } else {
+        Grade::Reset
     }
 }
 
-fn next_interval(grade: Grade, help: Help, prev: i32, s: &ScheduleSettings) -> i32 {
+fn next_interval(
+    grade: Grade,
+    help: Help,
+    difficulty: Difficulty,
+    prev: i32,
+    s: &ScheduleSettings,
+) -> i32 {
     let p = f64::from(prev);
     match grade {
-        Grade::Clean => s
-            .max_interval
-            .min(s.min_interval.max(round_days(p * s.clean_multiplier))),
-        Grade::Slow => s.min_interval.max(round_days(p * s.slow_multiplier)),
-        Grade::Reset if help == Help::Notes && prev > 0 => {
-            s.min_interval.max(round_days(p / s.notes_divider))
+        Grade::Clean => {
+            let m = if difficulty == Difficulty::Hard {
+                s.clean_multiplier_hard
+            } else {
+                s.clean_multiplier
+            };
+            s.max_interval.min(s.min_interval.max(round_days(p * m)))
         }
+        // Solution — цепочка начинается заново.
+        Grade::Reset if help == Help::Solution => s.reset_interval,
+        // Notes или время сверх лимита — ступенька вниз.
+        Grade::Reset if prev > 0 => s
+            .max_interval
+            .min(s.min_interval.max(round_days(p / s.notes_divider))),
         Grade::Reset => s.reset_interval,
     }
 }
@@ -129,13 +141,12 @@ pub fn schedule(
         .iter()
         .map(|a| {
             let grade = grade(a, limit);
-            let interval = next_interval(grade, a.help, prev, settings);
+            let interval = next_interval(grade, a.help, difficulty, prev, settings);
             let step = Step {
                 grade,
                 prev,
                 interval,
-                // Интервалы Slow и Notes не ограничены сверху: при больших множителях
-                // дата упирается в Date::MAX, а не паникует.
+                // При огромном max_interval дата упирается в Date::MAX, а не паникует.
                 due: a
                     .solved_on
                     .saturating_add(Duration::days(i64::from(interval))),
@@ -188,7 +199,7 @@ mod tests {
         }
     }
 
-    use Grade::{Clean, Reset, Slow};
+    use Grade::{Clean, Reset};
     use Help::{None as N, Notes, Solution};
 
     #[test]
@@ -245,17 +256,17 @@ mod tests {
                     date!(2026 - 08 - 06),
                     16,
                     N,
-                    Slow,
+                    Reset,
                     0,
-                    3,
-                    date!(2026 - 08 - 09),
+                    2,
+                    date!(2026 - 08 - 08),
                 ),
                 (
                     date!(2026 - 08 - 10),
                     20,
                     Solution,
                     Reset,
-                    3,
+                    2,
                     2,
                     date!(2026 - 08 - 12),
                 ),
@@ -317,17 +328,17 @@ mod tests {
                     date!(2026 - 08 - 18),
                     28,
                     N,
-                    Slow,
+                    Reset,
                     0,
-                    3,
-                    date!(2026 - 08 - 21),
+                    2,
+                    date!(2026 - 08 - 20),
                 ),
                 (
                     date!(2026 - 08 - 21),
                     30,
                     Solution,
                     Reset,
-                    3,
+                    2,
                     2,
                     date!(2026 - 08 - 23),
                 ),
@@ -477,7 +488,7 @@ mod tests {
                 }]
             };
             assert_eq!(schedule(&at(limit), d, &s)[0].grade, Clean);
-            assert_eq!(schedule(&at(limit + 1), d, &s)[0].grade, Slow);
+            assert_eq!(schedule(&at(limit + 1), d, &s)[0].grade, Reset);
         }
     }
 
@@ -525,15 +536,127 @@ mod tests {
     #[test]
     fn huge_interval_saturates_date_instead_of_panicking() {
         let settings = ScheduleSettings {
-            slow_multiplier: 1e9,
+            clean_multiplier: 1e9,
+            max_interval: i32::MAX,
             ..ScheduleSettings::default()
         };
-        let slow = AttemptInput {
-            solved_on: time::macros::date!(2026 - 12 - 01),
-            minutes: 999,
+        let clean = AttemptInput {
+            solved_on: date!(2026 - 12 - 01),
+            minutes: 1,
             help: Help::None,
         };
-        let steps = schedule(&[slow, slow, slow], Difficulty::Easy, &settings);
+        let steps = schedule(&[clean, clean, clean], Difficulty::Easy, &settings);
         assert_eq!(steps[2].due, Date::MAX);
+    }
+
+    fn attempts(rows: &[(i32, Help)]) -> Vec<AttemptInput> {
+        rows.iter()
+            .map(|&(minutes, help)| AttemptInput {
+                solved_on: date!(2026 - 01 - 01),
+                minutes,
+                help,
+            })
+            .collect()
+    }
+
+    fn intervals(rows: &[(i32, Help)], d: Difficulty) -> Vec<i32> {
+        schedule(&attempts(rows), d, &ScheduleSettings::default())
+            .iter()
+            .map(|s| s.interval)
+            .collect()
+    }
+
+    #[test]
+    fn clean_chain_hard_uses_hard_multiplier() {
+        // 7.5 → 8, 125 → потолок 60.
+        assert_eq!(
+            intervals(&[(1, N); 5], Difficulty::Hard),
+            [3, 8, 20, 50, 60]
+        );
+        // Medium с теми же попытками — обычный множитель.
+        assert_eq!(intervals(&[(1, N); 4], Difficulty::Medium), [3, 11, 39, 60]);
+    }
+
+    #[test]
+    fn over_limit_without_help_steps_down_like_notes() {
+        // prev = 39 (три Clean), затем 30 мин > 25 → round(39 / 3.5) = 11.
+        let mut rows = vec![(1, N); 3];
+        rows.push((30, N));
+        let steps = schedule(
+            &attempts(&rows),
+            Difficulty::Medium,
+            &ScheduleSettings::default(),
+        );
+        assert_eq!(steps[3].grade, Reset);
+        assert_eq!((steps[3].prev, steps[3].interval), (39, 11));
+    }
+
+    #[test]
+    fn over_limit_at_ceiling_stays_within_max_interval() {
+        // Регрессия: «долго, но без подсказок» при prev = 60 давало 90 дней.
+        let mut rows = vec![(1, N); 4];
+        rows.push((99, N));
+        let got = intervals(&rows, Difficulty::Easy);
+        assert_eq!(got, [3, 11, 39, 60, 17]);
+        assert!(got.iter().all(|&i| i <= 60));
+    }
+
+    /// Инвариант: при настройках, проходящих валидацию (`min ≤ max`, `reset ≤ max`,
+    /// множители и делитель ≥ 1), любой интервал лежит в `[min(reset, min), max]`.
+    #[test]
+    fn interval_always_within_bounds() {
+        let limits = [(1, 1, 1), (15, 25, 30)];
+        let ints = [
+            (1, 1, 1),
+            (3, 2, 60),
+            (3, 2, 3),
+            (1, 5, 5),
+            (7, 1, 90),
+            (2, 2, 2),
+        ];
+        let mults = [1.0, 1.5, 2.5, 3.5, 10.0];
+        let divs = [1.0, 1.5, 3.5, 10.0];
+        let minutes = [0, 1, 15, 16, 25, 26, 30, 31, 999];
+        let helps = [Help::None, Help::Notes, Help::Solution];
+        let diffs = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard];
+        let mut checked = 0u64;
+        for &(le, lm, lh) in &limits {
+            for &(min_i, reset_i, max_i) in &ints {
+                for &cm in &mults {
+                    for &cmh in &mults {
+                        for &nd in &divs {
+                            let st = ScheduleSettings {
+                                limit_easy: le,
+                                limit_medium: lm,
+                                limit_hard: lh,
+                                min_interval: min_i,
+                                reset_interval: reset_i,
+                                max_interval: max_i,
+                                clean_multiplier: cm,
+                                clean_multiplier_hard: cmh,
+                                notes_divider: nd,
+                            };
+                            let (lo, hi) = (reset_i.min(min_i), max_i);
+                            for &d in &diffs {
+                                for prev in 0..=max_i {
+                                    for &m in &minutes {
+                                        for &h in &helps {
+                                            let g = grade(&attempts(&[(m, h)])[0], st.limit(d));
+                                            let got = next_interval(g, h, d, prev, &st);
+                                            assert!(
+                                                (lo..=hi).contains(&got),
+                                                "{got} вне [{lo}, {hi}]: prev={prev} {m} мин {h:?} {d:?} {st:?}"
+                                            );
+                                            checked += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000);
     }
 }

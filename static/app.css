@@ -159,7 +159,6 @@ input {
 .bars { display: inline-flex; flex-wrap: wrap; gap: 3px; }
 .bar { display: inline-block; width: 6px; height: 16px; border-radius: 2px; background: var(--border); }
 .bar.clean { background: #2e9d57; }
-.bar.slow { background: #e0a800; }
 .bar.reset { background: #d33f3f; }
 .bar.current { outline: 2px solid var(--fg); outline-offset: 1px; }
 /* Полоски переносятся внутри себя, процент и тег — не разрываются. */
@@ -175,7 +174,6 @@ input {
 .diff-h, .weak-tag { color: #a61b1b; background: #fbe3e3; }
 .grade { font-weight: 600; font-size: .9rem; }
 .grade.clean { color: #2e9d57; }
-.grade.slow { color: #b58500; }
 .grade.reset { color: #d33f3f; }
 
 form.attempt { margin-top: .6rem; }
@@ -191,7 +189,7 @@ button.res {
   padding: .5rem .6rem;
 }
 button.res.clean { background: #2e9d57; }
-button.res.slow { background: #c99500; }
+button.res.notes { background: #c99500; }
 button.res.reset { background: #d33f3f; }
 /* Минуты обязательны: пока поле пустое, кнопки результата неактивны. */
 form:invalid button.res { opacity: .35; pointer-events: none; }

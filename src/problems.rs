@@ -32,7 +32,7 @@ pub enum Sort {
     #[default]
     Number,
     Due,
-    /// Сначала Reset, потом Slow, потом Clean; внутри — по дате повтора.
+    /// Сначала последняя Reset, потом Clean; внутри — по дате повтора.
     Weakness,
     /// По проценту успешности, худшие сначала.
     Success,
@@ -87,8 +87,7 @@ pub fn repeat_label(days_left: i64) -> String {
 fn weakness(g: Grade) -> u8 {
     match g {
         Grade::Reset => 0,
-        Grade::Slow => 1,
-        Grade::Clean => 2,
+        Grade::Clean => 1,
     }
 }
 
@@ -193,7 +192,7 @@ mod tests {
         use Grade::*;
         vec![
             p(1, "Two Sum", "Arrays", Clean, 5),
-            p(14, "Longest Common Prefix", "Arrays", Slow, 0),
+            p(14, "Longest Common Prefix", "Arrays", Reset, 0),
             p(49, "Group Anagrams", "Arrays", Reset, 2),
             p(125, "Valid Palindrome", "Two pointers", Clean, -3),
             p(141, "Linked List Cycle", "Arrays", Reset, -1),
@@ -266,8 +265,8 @@ mod tests {
         let g = groups(ProblemFilter::default(), Sort::Due);
         assert_eq!(numbers(&g[1]), [217, 141, 14, 49, 1]);
         let g = groups(ProblemFilter::default(), Sort::Weakness);
-        // Reset (141: -1, 49: +2), Slow (14), Clean (217: -7, 1: +5).
-        assert_eq!(numbers(&g[1]), [141, 49, 14, 217, 1]);
+        // Reset (141: -1, 14: 0, 49: +2), Clean (217: -7, 1: +5).
+        assert_eq!(numbers(&g[1]), [141, 14, 49, 217, 1]);
     }
 
     #[test]
@@ -307,9 +306,9 @@ mod tests {
             state
         };
         let states = [
-            with(1, &[Reset, Slow, Clean]), // 33%: слабая, но последняя Clean
-            with(2, &[Clean, Clean, Slow]), // 66%: не слабая, последняя не Clean
-            with(3, &[Reset, Reset]),       // 0%, но всего две попытки
+            with(1, &[Reset, Reset, Clean]), // 33%: слабая, но последняя Clean
+            with(2, &[Clean, Clean, Reset]), // 66%: не слабая, последняя не Clean
+            with(3, &[Reset, Reset]),        // 0%, но всего две попытки
         ];
         let found = |filter| {
             let g = build_groups(&states, &PATTERNS, TODAY, &filter, Sort::Success);

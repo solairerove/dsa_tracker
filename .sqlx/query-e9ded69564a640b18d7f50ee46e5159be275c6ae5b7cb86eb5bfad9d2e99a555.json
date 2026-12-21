@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,\n                  max_interval,\n                  clean_multiplier::float8 AS \"clean_multiplier!\",\n                  slow_multiplier::float8  AS \"slow_multiplier!\",\n                  notes_divider::float8    AS \"notes_divider!\",\n                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone\n           FROM settings WHERE id = 1",
+  "query": "SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,\n                  max_interval,\n                  clean_multiplier::float8 AS \"clean_multiplier!\",\n                  clean_multiplier_hard::float8 AS \"clean_multiplier_hard!\",\n                  notes_divider::float8    AS \"notes_divider!\",\n                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone\n           FROM settings WHERE id = 1",
   "describe": {
     "columns": [
       {
@@ -77,7 +77,7 @@
       },
       {
         "ordinal": 7,
-        "name": "slow_multiplier!",
+        "name": "clean_multiplier_hard!",
         "type_info": "Float8",
         "origin": "Expression"
       },
@@ -163,5 +163,5 @@
       false
     ]
   },
-  "hash": "a3d531273d4d6dd185189b4ff9e282c95d399a6bcc975779a2dc22717dd188d8"
+  "hash": "e9ded69564a640b18d7f50ee46e5159be275c6ae5b7cb86eb5bfad9d2e99a555"
 }

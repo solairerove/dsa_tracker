@@ -22,11 +22,12 @@ pub struct LogRow {
     pub note: Option<String>,
 }
 
-/// Вычисляемые колонки таблицы (J, L, M, N): при импорте игнорируются,
-/// в тестах служат эталоном.
+/// Вычисляемые колонки старой таблицы (J, L, M, N): при импорте игнорируются.
+/// Таблица брошена, это не эталон; оценка — строка как в файле (старые
+/// оценки приложению не нужны).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
-    pub grade: Grade,
+    pub grade: String,
     pub prev: i32,
     pub interval: i32,
     pub review_on: Date,
@@ -69,7 +70,6 @@ pub fn parse_help(s: &str) -> Result<Help> {
 pub fn parse_grade(s: &str) -> Result<Grade> {
     match s {
         "Clean" => Ok(Grade::Clean),
-        "Slow" => Ok(Grade::Slow),
         "Reset" => Ok(Grade::Reset),
         _ => bail!("неизвестная оценка {s:?}"),
     }
@@ -111,7 +111,7 @@ pub fn parse_record(rec: &csv::StringRecord) -> Result<LogRow> {
 /// Эталонные колонки J, L, M, N одной строки.
 pub fn parse_reference(rec: &csv::StringRecord) -> Result<Reference> {
     Ok(Reference {
-        grade: parse_grade(field(rec, 9, "Grade")?)?,
+        grade: field(rec, 9, "Grade")?.to_owned(),
         prev: field(rec, 11, "Prev int.")?
             .parse()
             .context("колонка Prev int.")?,

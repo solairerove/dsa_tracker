@@ -7,7 +7,9 @@ use dsa_tracker::import::{apply_import, parse_csv, plan_import};
 use dsa_tracker::repo::{load_problem_states, load_settings};
 use sqlx::PgPool;
 
-const FIXTURE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixture_log.csv"));
+mod common;
+
+use common::FIXTURE;
 
 async fn init(pool: &PgPool) {
     sqlx::query!("INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
@@ -46,6 +48,8 @@ async fn export_roundtrip_matches_fixture(pool: PgPool) {
     fixture_records.sort_by_key(|r| parse_record(r).unwrap().date);
     assert_eq!(exported_records.len(), fixture_records.len());
 
+    let snapshot = common::load_snapshot();
+    let mut seen: std::collections::HashMap<i32, usize> = Default::default();
     for (i, (got, want)) in exported_records.iter().zip(&fixture_records).enumerate() {
         // A–H совпадают построчно
         assert_eq!(
@@ -54,13 +58,24 @@ async fn export_roundtrip_matches_fixture(pool: PgPool) {
             "строка {}: колонки A–H",
             i + 1
         );
-        // I–N совпадают с эталоном fixture
+        // J, L–N совпадают со снапшотом расписания (старые колонки таблицы — не эталон)
+        let number = parse_record(got).unwrap().number;
+        let k = seen.entry(number).or_insert(0);
+        let snap = &snapshot[&number][*k];
+        *k += 1;
+        let r = parse_reference(got).unwrap();
         assert_eq!(
-            parse_reference(got).unwrap(),
-            parse_reference(want).unwrap(),
+            (r.grade, r.prev, r.interval, r.review_on.to_string()),
+            (
+                snap.grade.clone(),
+                snap.prev,
+                snap.interval,
+                snap.due.clone()
+            ),
             "строка {}: колонки J, L–N",
             i + 1
         );
+        // I, K — как в fixture (лимит и номер попытки не менялись)
         for col in [8, 10] {
             assert_eq!(
                 got.get(col),

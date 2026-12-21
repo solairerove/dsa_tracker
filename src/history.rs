@@ -193,7 +193,7 @@ mod tests {
                 "Linked List Cycle",
                 Easy,
                 "Linked list",
-                Slow,
+                Reset,
             ),
             e(
                 3,

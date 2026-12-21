@@ -49,7 +49,7 @@
       <option value="Hard"{% if form.diff_is("Hard") %} selected{% endif %}>Hard</option>
     </select>
   </label>
-  <p class="hint">Смена сложности меняет лимит времени и пересчитывает Clean/Slow всех попыток.</p>
+  <p class="hint">Смена сложности меняет лимит времени и пересчитывает Clean/Reset всех попыток.</p>
   <label>Паттерн
     <select name="pattern_id" required>
       {% for p in patterns %}
