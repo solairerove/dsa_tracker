@@ -26,6 +26,13 @@
       <option value="Reset"{% if q.is_grade("Reset") %} selected{% endif %}>Reset</option>
     </select>
   </label>
+  <label>Режим
+    <select name="mode">
+      <option value="">Все</option>
+      <option value="learn"{% if q.is_mode("learn") %} selected{% endif %}>Обучение</option>
+      <option value="sprint"{% if q.is_mode("sprint") %} selected{% endif %}>Подготовка</option>
+    </select>
+  </label>
   <label>Поиск
     <input type="search" name="q" value="{{ q.q }}" placeholder="Номер или название">
   </label>
@@ -59,6 +66,7 @@
       <span>{{ r.date }}</span>
       <span>{{ r.minutes }} мин</span>
       <span>{{ r.help }}</span>
+      {% if r.sprint %}<span class="mode-mark" title="Записано в режиме «Подготовка»">П</span>{% endif %}
       <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
       <span>→ {{ r.interval }} дн</span>
     </div>

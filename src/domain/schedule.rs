@@ -53,7 +53,7 @@ impl Default for ScheduleSettings {
             limit_hard: 30,
             min_interval: 3,
             reset_interval: 2,
-            max_interval: 60,
+            max_interval: 180,
             clean_multiplier: 3.5,
             clean_multiplier_hard: 2.5,
             notes_divider: 3.5,
@@ -186,7 +186,7 @@ mod tests {
                 help: r.2,
             })
             .collect();
-        let steps = schedule(&attempts, difficulty, &ScheduleSettings::default());
+        let steps = schedule(&attempts, difficulty, &s60());
         assert_eq!(steps.len(), rows.len());
         for (i, (step, r)) in steps.iter().zip(rows).enumerate() {
             let want = Step {
@@ -201,6 +201,14 @@ mod tests {
 
     use Grade::{Clean, Reset};
     use Help::{None as N, Notes, Solution};
+
+    /// Векторы SPEC §5 посчитаны с потолком 60; профиль Обучения теперь 180.
+    fn s60() -> ScheduleSettings {
+        ScheduleSettings {
+            max_interval: 60,
+            ..ScheduleSettings::default()
+        }
+    }
 
     #[test]
     fn vector_1929_easy() {
@@ -560,7 +568,7 @@ mod tests {
     }
 
     fn intervals(rows: &[(i32, Help)], d: Difficulty) -> Vec<i32> {
-        schedule(&attempts(rows), d, &ScheduleSettings::default())
+        schedule(&attempts(rows), d, &s60())
             .iter()
             .map(|s| s.interval)
             .collect()
@@ -582,11 +590,7 @@ mod tests {
         // prev = 39 (три Clean), затем 30 мин > 25 → round(39 / 3.5) = 11.
         let mut rows = vec![(1, N); 3];
         rows.push((30, N));
-        let steps = schedule(
-            &attempts(&rows),
-            Difficulty::Medium,
-            &ScheduleSettings::default(),
-        );
+        let steps = schedule(&attempts(&rows), Difficulty::Medium, &s60());
         assert_eq!(steps[3].grade, Reset);
         assert_eq!((steps[3].prev, steps[3].interval), (39, 11));
     }
@@ -599,6 +603,68 @@ mod tests {
         let got = intervals(&rows, Difficulty::Easy);
         assert_eq!(got, [3, 11, 39, 60, 17]);
         assert!(got.iter().all(|&i| i <= 60));
+    }
+
+    fn mode_intervals(mode: crate::domain::mode::Mode, d: Difficulty, n: usize) -> Vec<i32> {
+        use crate::domain::mode::effective_params;
+        use crate::repo::AppSettings;
+        let mut app = AppSettings::defaults("UTC");
+        app.mode = mode;
+        schedule(
+            &attempts(&vec![(1, N); n]),
+            d,
+            &effective_params(&app).schedule,
+        )
+        .iter()
+        .map(|s| s.interval)
+        .collect()
+    }
+
+    #[test]
+    fn clean_chains_per_mode() {
+        use crate::domain::mode::Mode::{Learn, Sprint};
+        // Обучение: 39 × 3.5 = 136.5 → 137, затем потолок 180.
+        assert_eq!(
+            mode_intervals(Learn, Difficulty::Medium, 5),
+            [3, 11, 39, 137, 180]
+        );
+        assert_eq!(
+            mode_intervals(Learn, Difficulty::Hard, 6),
+            [3, 8, 20, 50, 125, 180]
+        );
+        assert_eq!(
+            mode_intervals(Sprint, Difficulty::Medium, 5),
+            [3, 8, 20, 45, 45]
+        );
+        assert_eq!(
+            mode_intervals(Sprint, Difficulty::Hard, 5),
+            [3, 6, 12, 24, 45]
+        );
+    }
+
+    /// Вектор #705 из SPEC §5 при потолке 180 (Обучение): 39 → 137 вместо 60 — ожидаемо.
+    #[test]
+    fn vector_705_with_learn_ceiling() {
+        let rows = [
+            (16, N),
+            (20, Solution),
+            (8, N),
+            (12, Notes),
+            (6, N),
+            (4, N),
+            (5, N),
+        ];
+        assert_eq!(
+            schedule(
+                &attempts(&rows),
+                Difficulty::Easy,
+                &ScheduleSettings::default()
+            )
+            .iter()
+            .map(|s| s.interval)
+            .collect::<Vec<_>>(),
+            [2, 2, 7, 3, 11, 39, 137]
+        );
     }
 
     /// Инвариант: при настройках, проходящих валидацию (`min ≤ max`, `reset ≤ max`,
@@ -658,5 +724,31 @@ mod tests {
             }
         }
         assert!(checked > 100_000);
+    }
+
+    /// Инвариант для обоих профилей по умолчанию.
+    #[test]
+    fn interval_within_bounds_for_both_profiles() {
+        use crate::domain::mode::{Mode, effective_params_for};
+        use crate::repo::AppSettings;
+        let app = AppSettings::defaults("UTC");
+        for mode in [Mode::Learn, Mode::Sprint] {
+            let st = effective_params_for(&app, mode).schedule;
+            let lo = st.reset_interval.min(st.min_interval);
+            for d in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+                for prev in 0..=st.max_interval {
+                    for m in [0, 15, 16, 25, 26, 30, 31, 999] {
+                        for h in [Help::None, Help::Notes, Help::Solution] {
+                            let g = grade(&attempts(&[(m, h)])[0], st.limit(d));
+                            let got = next_interval(g, h, d, prev, &st);
+                            assert!(
+                                (lo..=st.max_interval).contains(&got),
+                                "{mode:?} {got}: prev={prev} {m} {h:?} {d:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

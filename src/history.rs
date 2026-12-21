@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use time::Date;
 
+use crate::domain::mode::Mode;
 use crate::domain::schedule::{Difficulty, Grade, Help};
 use crate::problems::leetcode_url;
 use crate::repo::ProblemState;
@@ -22,6 +23,8 @@ pub struct HistoryEntry {
     pub minutes: i32,
     pub help: Help,
     pub note: Option<String>,
+    /// Режим, в котором записана попытка.
+    pub mode: Mode,
     /// Номер попытки внутри задачи, с 1.
     pub attempt_no: usize,
     pub grade: Grade,
@@ -51,6 +54,7 @@ pub fn flatten(states: &[ProblemState]) -> Vec<HistoryEntry> {
                     minutes: a.minutes,
                     help: a.help,
                     note: a.note.clone(),
+                    mode: a.mode,
                     attempt_no: i + 1,
                     grade: s.grade,
                     prev: s.prev,
@@ -69,6 +73,7 @@ pub struct HistoryFilter {
     pub pattern: Option<String>,
     pub difficulty: Option<Difficulty>,
     pub grade: Option<Grade>,
+    pub mode: Option<Mode>,
     /// Границы включительно.
     pub from: Option<Date>,
     pub to: Option<Date>,
@@ -81,6 +86,7 @@ impl HistoryFilter {
         if self.pattern.as_ref().is_some_and(|p| *p != e.pattern)
             || self.difficulty.is_some_and(|d| d != e.difficulty)
             || self.grade.is_some_and(|g| g != e.grade)
+            || self.mode.is_some_and(|m| m != e.mode)
             || self.from.is_some_and(|d| e.date < d)
             || self.to.is_some_and(|d| e.date > d)
         {
@@ -143,6 +149,7 @@ pub fn truncate_note(note: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::mode::Mode;
     use time::macros::date;
 
     fn e(
@@ -164,6 +171,7 @@ mod tests {
             minutes: 5,
             help: Help::None,
             note: None,
+            mode: Mode::Learn,
             attempt_no: 1,
             grade: g,
             prev: 0,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,\n                  max_interval,\n                  clean_multiplier::float8 AS \"clean_multiplier!\",\n                  clean_multiplier_hard::float8 AS \"clean_multiplier_hard!\",\n                  notes_divider::float8    AS \"notes_divider!\",\n                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone\n           FROM settings WHERE id = 1",
+  "query": "SELECT limit_easy, limit_medium, limit_hard, min_interval, reset_interval,\n                  max_interval,\n                  clean_multiplier::float8 AS \"clean_multiplier!\",\n                  clean_multiplier_hard::float8 AS \"clean_multiplier_hard!\",\n                  notes_divider::float8    AS \"notes_divider!\",\n                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone, mode,\n                  sprint_max_interval,\n                  sprint_clean_multiplier::float8 AS \"sprint_clean_multiplier!\",\n                  sprint_clean_multiplier_hard::float8 AS \"sprint_clean_multiplier_hard!\",\n                  sprint_max_repeats_per_day, sprint_new_per_day\n           FROM settings WHERE id = 1",
   "describe": {
     "columns": [
       {
@@ -141,6 +141,62 @@
             "name": "timezone"
           }
         }
+      },
+      {
+        "ordinal": 14,
+        "name": "mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "sprint_max_interval",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "sprint_max_interval"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "sprint_clean_multiplier!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "sprint_clean_multiplier_hard!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "sprint_max_repeats_per_day",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "sprint_max_repeats_per_day"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "sprint_new_per_day",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "sprint_new_per_day"
+          }
+        }
       }
     ],
     "parameters": {
@@ -160,8 +216,14 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
       false
     ]
   },
-  "hash": "e9ded69564a640b18d7f50ee46e5159be275c6ae5b7cb86eb5bfad9d2e99a555"
+  "hash": "a1e86ed4095d441523beb4e50fe6d6a3568f569c955d866c6160bf6c5aa4bcad"
 }

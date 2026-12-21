@@ -19,11 +19,13 @@
   <p>Новые паттерны (в конец списка):</p>
   <ul>{% for p in plan.new_patterns %}<li>{{ p }}</li>{% endfor %}</ul>
   {% endif %}
-  {% if plan.new_attempts == 0 && plan.new_patterns.is_empty() %}
+  {% if plan.settings_restored %}<p>Настройки будут восстановлены из файла.</p>{% endif %}
+  {% if plan.new_attempts == 0 && plan.new_patterns.is_empty() && !plan.settings_restored %}
   <p class="empty">Нечего импортировать.</p>
   {% else %}
   <form method="post" action="/import">
-    <input type="hidden" name="csv" value="{{ csv_b64 }}">
+    <input type="hidden" name="json" value="{{ json_b64 }}">
+    <input type="hidden" name="restore_settings" value="{% if restore_settings %}1{% endif %}">
     <button type="submit">Импортировать</button>
   </form>
   {% endif %}

@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use super::{AppState, Fail, difficulty_name, internal, parse_problem_fields, render};
-use dsa_tracker::csv_log::help_name;
+use dsa_tracker::domain::names::help_name;
 use dsa_tracker::domain::queue::{
     difficulty_css, difficulty_letter, grade_css, grade_name, last_note as latest_note,
 };
@@ -91,7 +91,7 @@ struct ProblemsPage {
 async fn list_page(state: &AppState, q: ListQuery) -> Result<ProblemsPage, Fail> {
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
-    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let states = load_problem_states(&state.pool, &settings).await?;
     let patterns = repo::list_patterns(&state.pool).await?;
     let names: Vec<&str> = patterns.iter().map(|p| p.name.as_str()).collect();
     let filter = ProblemFilter {
@@ -236,7 +236,7 @@ async fn card_page(
     };
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
-    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let states = load_problem_states(&state.pool, &settings).await?;
     let Some(p) = states.iter().find(|p| p.number == number) else {
         return Ok(None);
     };

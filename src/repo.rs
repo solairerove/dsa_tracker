@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use sqlx::PgPool;
 use time::Date;
 
+use crate::domain::mode::{Mode, Profile, effective_params};
 use crate::domain::schedule::{AttemptInput, Difficulty, Help, ScheduleSettings, Step, schedule};
 use crate::settings_form::{Direction, swap_with_neighbor};
 
@@ -66,21 +67,43 @@ impl From<DbHelp> for Help {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
+    /// Общие параметры + множители и потолок профиля Обучения.
     pub schedule: ScheduleSettings,
+    /// Профиль Обучения.
     pub max_repeats_per_day: i32,
     pub new_per_day: i32,
+    /// Текущий режим.
+    pub mode: Mode,
+    /// Профиль Подготовки.
+    pub sprint: Profile,
     pub soon_days: i32,
     pub goal_total: i32,
     pub timezone: String,
 }
 
 impl AppSettings {
+    /// Профиль режима (Обучение собирается из полей `schedule` и `*_per_day`).
+    pub fn profile(&self, mode: Mode) -> Profile {
+        match mode {
+            Mode::Learn => Profile {
+                max_interval: self.schedule.max_interval,
+                clean_multiplier: self.schedule.clean_multiplier,
+                clean_multiplier_hard: self.schedule.clean_multiplier_hard,
+                max_repeats_per_day: self.max_repeats_per_day,
+                new_per_day: self.new_per_day,
+            },
+            Mode::Sprint => self.sprint.clone(),
+        }
+    }
+
     /// Значения по умолчанию (SPEC, приложение A); пояс своего умолчания здесь не имеет.
     pub fn defaults(timezone: impl Into<String>) -> Self {
         Self {
             schedule: ScheduleSettings::default(),
-            max_repeats_per_day: 8,
-            new_per_day: 2,
+            max_repeats_per_day: 5,
+            new_per_day: 1,
+            mode: Mode::Learn,
+            sprint: Profile::sprint_default(),
             soon_days: 2,
             goal_total: 250,
             timezone: timezone.into(),
@@ -88,7 +111,10 @@ impl AppSettings {
     }
 }
 
-pub async fn update_settings(pool: &PgPool, s: &AppSettings) -> sqlx::Result<()> {
+pub async fn update_settings<'e, E>(db: E, s: &AppSettings) -> sqlx::Result<()>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let c = &s.schedule;
     sqlx::query!(
         "UPDATE settings SET
@@ -98,7 +124,11 @@ pub async fn update_settings(pool: &PgPool, s: &AppSettings) -> sqlx::Result<()>
            clean_multiplier_hard = $8::float8::numeric,
            notes_divider = $9::float8::numeric,
            max_repeats_per_day = $10, new_per_day = $11, soon_days = $12,
-           goal_total = $13, timezone = $14
+           goal_total = $13, timezone = $14, mode = $15,
+           sprint_max_interval = $16,
+           sprint_clean_multiplier = $17::float8::numeric,
+           sprint_clean_multiplier_hard = $18::float8::numeric,
+           sprint_max_repeats_per_day = $19, sprint_new_per_day = $20
          WHERE id = 1",
         c.limit_easy,
         c.limit_medium,
@@ -113,10 +143,24 @@ pub async fn update_settings(pool: &PgPool, s: &AppSettings) -> sqlx::Result<()>
         s.new_per_day,
         s.soon_days,
         s.goal_total,
-        s.timezone
+        s.timezone,
+        s.mode.as_str(),
+        s.sprint.max_interval,
+        s.sprint.clean_multiplier,
+        s.sprint.clean_multiplier_hard,
+        s.sprint.max_repeats_per_day,
+        s.sprint.new_per_day
     )
-    .execute(pool)
+    .execute(db)
     .await?;
+    Ok(())
+}
+
+/// Переключает режим.
+pub async fn set_mode(pool: &PgPool, mode: Mode) -> sqlx::Result<()> {
+    sqlx::query!("UPDATE settings SET mode = $1 WHERE id = 1", mode.as_str())
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -130,7 +174,11 @@ where
                   clean_multiplier::float8 AS "clean_multiplier!",
                   clean_multiplier_hard::float8 AS "clean_multiplier_hard!",
                   notes_divider::float8    AS "notes_divider!",
-                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone
+                  max_repeats_per_day, new_per_day, soon_days, goal_total, timezone, mode,
+                  sprint_max_interval,
+                  sprint_clean_multiplier::float8 AS "sprint_clean_multiplier!",
+                  sprint_clean_multiplier_hard::float8 AS "sprint_clean_multiplier_hard!",
+                  sprint_max_repeats_per_day, sprint_new_per_day
            FROM settings WHERE id = 1"#
     )
     .fetch_one(db)
@@ -149,6 +197,14 @@ where
         },
         max_repeats_per_day: r.max_repeats_per_day,
         new_per_day: r.new_per_day,
+        mode: Mode::parse(&r.mode).unwrap_or_default(),
+        sprint: Profile {
+            max_interval: r.sprint_max_interval,
+            clean_multiplier: r.sprint_clean_multiplier,
+            clean_multiplier_hard: r.sprint_clean_multiplier_hard,
+            max_repeats_per_day: r.sprint_max_repeats_per_day,
+            new_per_day: r.sprint_new_per_day,
+        },
         soon_days: r.soon_days,
         goal_total: r.goal_total,
         timezone: r.timezone,
@@ -162,6 +218,8 @@ pub struct AttemptRow {
     pub minutes: i32,
     pub help: Help,
     pub note: Option<String>,
+    /// Режим, в котором записана попытка (только история).
+    pub mode: Mode,
 }
 
 #[derive(Debug, Clone)]
@@ -183,8 +241,9 @@ pub struct ProblemState {
 /// Все задачи с попытками и расписанием, по возрастанию номера.
 pub async fn load_problem_states(
     pool: &PgPool,
-    settings: &ScheduleSettings,
+    app: &AppSettings,
 ) -> sqlx::Result<Vec<ProblemState>> {
+    let settings = &effective_params(app).schedule;
     let problems = sqlx::query!(
         r#"SELECT p.number, p.title, p.slug, p.difficulty AS "difficulty: DbDifficulty",
                   pt.name AS pattern
@@ -194,7 +253,7 @@ pub async fn load_problem_states(
     .fetch_all(pool)
     .await?;
     let attempts = sqlx::query!(
-        r#"SELECT id, problem, solved_on, minutes, help AS "help: DbHelp", note
+        r#"SELECT id, problem, solved_on, minutes, help AS "help: DbHelp", note, mode
            FROM attempts ORDER BY problem, solved_on, id"#
     )
     .fetch_all(pool)
@@ -208,6 +267,7 @@ pub async fn load_problem_states(
             minutes: a.minutes,
             help: a.help.into(),
             note: a.note,
+            mode: Mode::parse(&a.mode).unwrap_or_default(),
         });
     }
 
@@ -238,6 +298,31 @@ pub async fn load_problem_states(
             })
         })
         .collect())
+}
+
+/// Пересчитывает расписание тех же попыток с другими параметрами (превью переключения режима).
+pub fn reschedule(states: &[ProblemState], settings: &ScheduleSettings) -> Vec<ProblemState> {
+    states
+        .iter()
+        .map(|p| {
+            let inputs: Vec<_> = p
+                .attempts
+                .iter()
+                .map(|a| AttemptInput {
+                    solved_on: a.solved_on,
+                    minutes: a.minutes,
+                    help: a.help,
+                })
+                .collect();
+            let steps = schedule(&inputs, p.difficulty, settings);
+            let due = steps.last().map_or(p.due, |s| s.due);
+            ProblemState {
+                steps,
+                due,
+                ..p.clone()
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -452,17 +537,19 @@ pub struct NewAttempt {
     pub minutes: i32,
     pub help: Help,
     pub note: Option<String>,
+    pub mode: Mode,
 }
 
 async fn insert_attempt_in(conn: &mut sqlx::PgConnection, a: &NewAttempt) -> sqlx::Result<i64> {
     sqlx::query_scalar!(
-        r#"INSERT INTO attempts (problem, solved_on, minutes, help, note)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id"#,
+        r#"INSERT INTO attempts (problem, solved_on, minutes, help, note, mode)
+           VALUES ($1, $2, $3, $4, $5, $6) RETURNING id"#,
         a.problem,
         a.solved_on,
         a.minutes,
         DbHelp::from(a.help) as DbHelp,
-        a.note
+        a.note,
+        a.mode.as_str()
     )
     .fetch_one(conn)
     .await
@@ -586,6 +673,8 @@ pub struct ProblemDump {
     pub title: String,
     pub difficulty: &'static str,
     pub pattern_id: i32,
+    /// Имя паттерна: файл переносим между базами.
+    pub pattern: String,
     pub slug: Option<String>,
     pub created_at: String,
 }
@@ -599,6 +688,7 @@ pub struct AttemptDump {
     pub minutes: i32,
     pub help: &'static str,
     pub note: Option<String>,
+    pub mode: String,
     pub created_at: String,
 }
 
@@ -618,6 +708,12 @@ pub struct SettingsDump {
     pub soon_days: i32,
     pub goal_total: i32,
     pub timezone: String,
+    pub mode: String,
+    pub sprint_max_interval: i32,
+    pub sprint_clean_multiplier: f64,
+    pub sprint_clean_multiplier_hard: f64,
+    pub sprint_max_repeats_per_day: i32,
+    pub sprint_new_per_day: i32,
 }
 
 impl From<&AppSettings> for SettingsDump {
@@ -638,13 +734,23 @@ impl From<&AppSettings> for SettingsDump {
             soon_days: s.soon_days,
             goal_total: s.goal_total,
             timezone: s.timezone.clone(),
+            mode: s.mode.as_str().to_owned(),
+            sprint_max_interval: s.sprint.max_interval,
+            sprint_clean_multiplier: s.sprint.clean_multiplier,
+            sprint_clean_multiplier_hard: s.sprint.clean_multiplier_hard,
+            sprint_max_repeats_per_day: s.sprint.max_repeats_per_day,
+            sprint_new_per_day: s.sprint.new_per_day,
         }
     }
 }
 
+/// Версия формата `/export.json`.
+pub const FORMAT_VERSION: u32 = 2;
+
 /// Всё содержимое БД для `/export.json`.
 #[derive(Debug, serde::Serialize)]
 pub struct Dump {
+    pub format_version: u32,
     pub patterns: Vec<PatternDump>,
     pub problems: Vec<ProblemDump>,
     pub attempts: Vec<AttemptDump>,
@@ -664,9 +770,9 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
     .fetch_all(&mut *tx)
     .await?;
     let problems = sqlx::query!(
-        r#"SELECT number, title, difficulty AS "difficulty: DbDifficulty", pattern_id,
-                  slug, created_at::text AS "created_at!"
-           FROM problems ORDER BY number"#
+        r#"SELECT p.number, p.title, p.difficulty AS "difficulty: DbDifficulty", p.pattern_id,
+                  pt.name AS pattern, p.slug, p.created_at::text AS "created_at!"
+           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id ORDER BY p.number"#
     )
     .fetch_all(&mut *tx)
     .await?
@@ -680,13 +786,14 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
             DbDifficulty::Hard => "Hard",
         },
         pattern_id: r.pattern_id,
+        pattern: r.pattern,
         slug: r.slug,
         created_at: r.created_at,
     })
     .collect();
     let attempts = sqlx::query!(
         r#"SELECT id, problem, solved_on::text AS "solved_on!", minutes,
-                  help AS "help: DbHelp", note, created_at::text AS "created_at!"
+                  help AS "help: DbHelp", note, mode, created_at::text AS "created_at!"
            FROM attempts ORDER BY solved_on, id"#
     )
     .fetch_all(&mut *tx)
@@ -703,12 +810,14 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
             DbHelp::Solution => "Solution",
         },
         note: r.note,
+        mode: r.mode,
         created_at: r.created_at,
     })
     .collect();
     let settings = load_settings(&mut *tx).await?;
     tx.commit().await?;
     Ok(Dump {
+        format_version: FORMAT_VERSION,
         patterns,
         problems,
         attempts,

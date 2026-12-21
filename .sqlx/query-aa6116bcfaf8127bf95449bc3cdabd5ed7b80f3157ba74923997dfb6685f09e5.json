@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, problem, solved_on::text AS \"solved_on!\", minutes,\n                  help AS \"help: DbHelp\", note, created_at::text AS \"created_at!\"\n           FROM attempts ORDER BY solved_on, id",
+  "query": "SELECT id, problem, solved_on, minutes, help AS \"help: DbHelp\", note, mode\n           FROM attempts ORDER BY problem, solved_on, id",
   "describe": {
     "columns": [
       {
@@ -27,9 +27,14 @@
       },
       {
         "ordinal": 2,
-        "name": "solved_on!",
-        "type_info": "Text",
-        "origin": "Expression"
+        "name": "solved_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "solved_on"
+          }
+        }
       },
       {
         "ordinal": 3,
@@ -77,9 +82,14 @@
       },
       {
         "ordinal": 6,
-        "name": "created_at!",
+        "name": "mode",
         "type_info": "Text",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "mode"
+          }
+        }
       }
     ],
     "parameters": {
@@ -88,12 +98,12 @@
     "nullable": [
       false,
       false,
-      null,
+      false,
       false,
       false,
       true,
-      null
+      false
     ]
   },
-  "hash": "a386823c9b530ad9d44003bb0d59005df3cf1f858d5e3c4c44d267325fbe45e5"
+  "hash": "aa6116bcfaf8127bf95449bc3cdabd5ed7b80f3157ba74923997dfb6685f09e5"
 }

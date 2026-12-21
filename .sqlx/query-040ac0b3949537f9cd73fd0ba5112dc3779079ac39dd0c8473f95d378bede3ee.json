@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE settings SET\n           limit_easy = $1, limit_medium = $2, limit_hard = $3,\n           min_interval = $4, reset_interval = $5, max_interval = $6,\n           clean_multiplier = $7::float8::numeric,\n           clean_multiplier_hard = $8::float8::numeric,\n           notes_divider = $9::float8::numeric,\n           max_repeats_per_day = $10, new_per_day = $11, soon_days = $12,\n           goal_total = $13, timezone = $14, mode = $15,\n           sprint_max_interval = $16,\n           sprint_clean_multiplier = $17::float8::numeric,\n           sprint_clean_multiplier_hard = $18::float8::numeric,\n           sprint_max_repeats_per_day = $19, sprint_new_per_day = $20\n         WHERE id = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Float8",
+        "Float8",
+        "Float8",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Text",
+        "Text",
+        "Int4",
+        "Float8",
+        "Float8",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "040ac0b3949537f9cd73fd0ba5112dc3779079ac39dd0c8473f95d378bede3ee"
+}

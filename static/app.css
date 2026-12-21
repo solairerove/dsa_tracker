@@ -355,3 +355,23 @@ button:disabled { opacity: .35; cursor: default; }
 .card .pattern-actions form { display: flex; align-items: center; gap: .5rem; }
 .card .pattern-actions form.delete { margin-left: auto; }
 .count { font-size: .85rem; color: var(--muted); }
+
+/* Режимы */
+.mode-chip { margin: 0 0 .4rem; }
+.chip { display: inline-block; padding: .2rem .8rem; border-radius: 999px; border: 1px solid var(--accent, #2563eb); background: transparent; color: var(--accent, #2563eb); font-size: .85rem; font-weight: 600; cursor: pointer; }
+.step-card { border: 1px solid var(--border, #d4d4d8); border-radius: .6rem; padding: .7rem .9rem; margin: .6rem 0; }
+.step-card h2, .step-title { font-size: 1rem; margin: 0 0 .3rem; }
+.step-card p { margin: 0 0 .5rem; }
+.step-card .btn { display: inline-block; padding: .45rem .9rem; border-radius: .5rem; background: var(--accent, #2563eb); color: #fff; text-decoration: none; }
+.step-count { margin-left: .8rem; }
+.step-done { margin: .6rem 0; color: #15803d; }
+.rule { margin: .4rem 0; padding: .45rem .7rem; border-left: 3px solid var(--accent, #2563eb); background: rgba(127,127,127,.1); font-size: .9rem; }
+.mode-pick .radio { display: flex; align-items: center; gap: .5rem; min-height: 2.2rem; }
+.mode-pick input { width: 1.2rem; height: 1.2rem; margin: 0; }
+.profile { border: 1px solid var(--border, #d4d4d8) !important; border-radius: .6rem; padding: .6rem .8rem !important; }
+.profile.active { border-color: var(--accent, #2563eb) !important; }
+.profile-hint { margin: 0; font-size: .85rem; opacity: .8; }
+.badge-active { font-size: .7rem; padding: .05rem .45rem; border-radius: 999px; background: var(--accent, #2563eb); color: #fff; vertical-align: middle; }
+.check { display: flex; align-items: center; gap: .5rem; min-height: 2.2rem; }
+.check input { width: 1.2rem; height: 1.2rem; margin: 0; }
+.mode-mark { font-size: .7rem; font-weight: 700; padding: 0 .3rem; border-radius: .3rem; border: 1px solid currentColor; opacity: .8; }

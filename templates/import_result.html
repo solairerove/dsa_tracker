@@ -16,6 +16,7 @@
     <li>Новых задач: <b>{{ plan.new_problems }}</b></li>
     <li>Дублей пропущено: <b>{{ plan.duplicates }}</b></li>
     {% if !plan.new_patterns.is_empty() %}<li>Новых паттернов: <b>{{ plan.new_patterns.len() }}</b></li>{% endif %}
+    {% if plan.settings_restored %}<li>Настройки восстановлены</li>{% endif %}
   </ul>
 </section>
 {% endif %}

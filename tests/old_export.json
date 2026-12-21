@@ -1,0 +1,26 @@
+{
+  "patterns": [
+    {"id": 901, "name": "Two pointers", "sort_order": 1},
+    {"id": 902, "name": "Legacy Only Pattern", "sort_order": 2},
+    {"id": 903, "name": "Tree DFS", "sort_order": 3}
+  ],
+  "problems": [
+    {"number": 11, "title": "Container With Most Water", "difficulty": "Medium", "pattern_id": 901, "slug": null, "created_at": "2026-08-03 10:00:00+00"},
+    {"number": 104, "title": "Maximum Depth of Binary Tree", "difficulty": "Easy", "pattern_id": 903, "slug": "maximum-depth-of-binary-tree", "created_at": "2026-08-04 10:00:00+00"},
+    {"number": 200, "title": "Number of Islands", "difficulty": "Medium", "pattern_id": 902, "slug": null, "created_at": "2026-08-05 10:00:00+00"}
+  ],
+  "attempts": [
+    {"id": 41, "problem": 11, "solved_on": "2026-08-03", "minutes": 20, "help": "Solution", "note": "two ends", "created_at": "2026-08-03 10:00:00+00"},
+    {"id": 40, "problem": 11, "solved_on": "2026-08-03", "minutes": 9, "help": "None", "note": null, "created_at": "2026-08-03 10:30:00+00"},
+    {"id": 42, "problem": 104, "solved_on": "2026-08-04", "minutes": 5, "help": "None", "note": null, "created_at": "2026-08-04 10:00:00+00"},
+    {"id": 43, "problem": 200, "solved_on": "2026-08-05", "minutes": 30, "help": "Notes", "note": "dfs flood", "created_at": "2026-08-05 10:00:00+00"}
+  ],
+  "settings": {
+    "limit_easy": 15, "limit_medium": 25, "limit_hard": 30,
+    "min_interval": 3, "reset_interval": 2,
+    "clean_multiplier": 3.5, "max_interval": 60,
+    "slow_multiplier": 1.5, "notes_divider": 3.5,
+    "max_repeats_per_day": 8, "new_per_day": 2,
+    "soon_days": 2, "goal_total": 250, "timezone": "UTC"
+  }
+}

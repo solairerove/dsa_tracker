@@ -1,11 +1,39 @@
 <div id="queue">
+  <form class="mode-chip" method="post" action="/settings/mode" hx-post="/settings/mode" hx-confirm="{{ q.switch.confirm }}">
+    <input type="hidden" name="mode" value="{{ q.switch.target }}">
+    <button type="submit" class="chip" title="Переключить режим">{{ q.switch.current }}</button>
+  </form>
   <p class="summary">
     осталось <b>{{ q.view.counters.remaining() }}</b>
     (просрочено {{ q.view.counters.overdue }}, сегодня {{ q.view.counters.today }}) ·
     повторов <b>{{ q.view.counters.repeats_done_today }}/{{ q.view.counters.max_repeats_per_day }}</b> ·
-    новых <b>{{ q.view.counters.new_today }}/{{ q.view.counters.new_per_day }}</b> ·
+    {% if q.view.counters.new_per_day > 0 %}новых <b>{{ q.view.counters.new_today }}/{{ q.view.counters.new_per_day }}</b> ·{% endif %}
     задач <b>{{ q.view.counters.total }}/{{ q.view.counters.goal_total }}</b> ({{ q.view.counters.goal_pct() }}%)
   </p>
+
+  {% if q.view.has_step_one() %}
+  {% if q.view.new_goal_reached() %}
+  {% if !q.view.new_items.is_empty() %}
+  <p class="step-done">✓ новая сегодня: {{ q.view.new_line() }}</p>
+  {% endif %}
+  {% else %}
+  <section class="step-card">
+    <h2>Шаг 1 — новая задача</h2>
+    <p>Сначала реши новую задачу, потом повторы.</p>
+    <a class="btn" href="/attempts/new">Новая задача</a>
+    <span class="step-count">новых <b>{{ q.view.counters.new_today }}/{{ q.view.counters.new_per_day }}</b></span>
+  </section>
+  {% endif %}
+  <h2 class="step-title">Шаг 2 — повторы</h2>
+  {% endif %}
+
+  {% if !q.view.due.is_empty() %}
+  {% if q.view.mode.is_learn() %}
+  <p class="rule">Сначала подход: одна строка триггер → приём → инвариант. Не смог без подсказки — По заметкам. Решил по памяти, но не объяснишь почему — не Сам.</p>
+  {% else %}
+  <p class="rule">Подготовка: решай по очереди. Сам — решил в лимит.</p>
+  {% endif %}
+  {% endif %}
 
   {% if q.view.limit_reached() %}
   <p class="empty">Лимит повторов на сегодня выполнен 🎉<br>

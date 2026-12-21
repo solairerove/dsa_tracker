@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::domain::mode::{Mode, Profile};
 use crate::domain::schedule::ScheduleSettings;
 use crate::repo::AppSettings;
 
@@ -26,6 +27,12 @@ pub struct SettingsForm {
     pub soon_days: String,
     pub goal_total: String,
     pub timezone: String,
+    pub mode: String,
+    pub sprint_max_interval: String,
+    pub sprint_clean_multiplier: String,
+    pub sprint_clean_multiplier_hard: String,
+    pub sprint_max_repeats_per_day: String,
+    pub sprint_new_per_day: String,
 }
 
 impl From<&AppSettings> for SettingsForm {
@@ -46,6 +53,12 @@ impl From<&AppSettings> for SettingsForm {
             soon_days: s.soon_days.to_string(),
             goal_total: s.goal_total.to_string(),
             timezone: s.timezone.clone(),
+            mode: s.mode.as_str().to_owned(),
+            sprint_max_interval: s.sprint.max_interval.to_string(),
+            sprint_clean_multiplier: s.sprint.clean_multiplier.to_string(),
+            sprint_clean_multiplier_hard: s.sprint.clean_multiplier_hard.to_string(),
+            sprint_max_repeats_per_day: s.sprint.max_repeats_per_day.to_string(),
+            sprint_new_per_day: s.sprint.new_per_day.to_string(),
         }
     }
 }
@@ -55,6 +68,17 @@ fn whole(errors: &mut FieldErrors, field: &'static str, value: &str) -> i32 {
         Ok(n) if n >= 1 => n,
         _ => {
             errors.insert(field, "Целое число от 1".into());
+            0
+        }
+    }
+}
+
+/// Целое ≥ 0 (число новых в день: 0 — «новые не обязательны»).
+fn non_negative(errors: &mut FieldErrors, field: &'static str, value: &str) -> i32 {
+    match value.trim().parse::<i32>() {
+        Ok(n) if n >= 0 => n,
+        _ => {
+            errors.insert(field, "Целое число от 0".into());
             0
         }
     }
@@ -93,10 +117,33 @@ impl SettingsForm {
         };
         let settings = AppSettings {
             max_repeats_per_day: whole(&mut e, "max_repeats_per_day", &self.max_repeats_per_day),
-            new_per_day: whole(&mut e, "new_per_day", &self.new_per_day),
+            new_per_day: non_negative(&mut e, "new_per_day", &self.new_per_day),
             soon_days: whole(&mut e, "soon_days", &self.soon_days),
             goal_total: whole(&mut e, "goal_total", &self.goal_total),
             timezone: self.timezone.clone(),
+            mode: Mode::parse(self.mode.trim()).unwrap_or_else(|| {
+                e.insert("mode", "Выберите режим".into());
+                Mode::default()
+            }),
+            sprint: Profile {
+                max_interval: whole(&mut e, "sprint_max_interval", &self.sprint_max_interval),
+                clean_multiplier: at_least_one(
+                    &mut e,
+                    "sprint_clean_multiplier",
+                    &self.sprint_clean_multiplier,
+                ),
+                clean_multiplier_hard: at_least_one(
+                    &mut e,
+                    "sprint_clean_multiplier_hard",
+                    &self.sprint_clean_multiplier_hard,
+                ),
+                max_repeats_per_day: whole(
+                    &mut e,
+                    "sprint_max_repeats_per_day",
+                    &self.sprint_max_repeats_per_day,
+                ),
+                new_per_day: non_negative(&mut e, "sprint_new_per_day", &self.sprint_new_per_day),
+            },
             schedule,
         };
         let c = &settings.schedule;
@@ -111,6 +158,18 @@ impl SettingsForm {
             && c.reset_interval > c.max_interval
         {
             e.insert("reset_interval", "Не больше максимального интервала".into());
+        }
+        // Общие min/reset не должны превышать потолок профиля Подготовки.
+        let sm = settings.sprint.max_interval;
+        if !e.contains_key("sprint_max_interval")
+            && !e.contains_key("min_interval")
+            && !e.contains_key("reset_interval")
+            && (c.min_interval > sm || c.reset_interval > sm)
+        {
+            e.insert(
+                "sprint_max_interval",
+                "Не меньше минимального интервала и интервала после сброса".into(),
+            );
         }
         if !zones.contains(&settings.timezone) {
             e.insert("timezone", "Неизвестный часовой пояс".into());
@@ -183,7 +242,7 @@ mod tests {
 
     #[test]
     fn whole_fields_need_integer_from_one() {
-        let fields: [(&str, Field); 10] = [
+        let fields: [(&str, Field); 11] = [
             ("limit_easy", |f| &mut f.limit_easy),
             ("limit_medium", |f| &mut f.limit_medium),
             ("limit_hard", |f| &mut f.limit_hard),
@@ -191,7 +250,10 @@ mod tests {
             ("reset_interval", |f| &mut f.reset_interval),
             ("max_interval", |f| &mut f.max_interval),
             ("max_repeats_per_day", |f| &mut f.max_repeats_per_day),
-            ("new_per_day", |f| &mut f.new_per_day),
+            ("sprint_max_repeats_per_day", |f| {
+                &mut f.sprint_max_repeats_per_day
+            }),
+            ("sprint_max_interval", |f| &mut f.sprint_max_interval),
             ("soon_days", |f| &mut f.soon_days),
             ("goal_total", |f| &mut f.goal_total),
         ];
@@ -204,8 +266,49 @@ mod tests {
     }
 
     #[test]
+    fn new_per_day_allows_zero_in_both_profiles() {
+        type Set = fn(&mut SettingsForm) -> &mut String;
+        let fields: [(&str, Set); 2] = [
+            ("new_per_day", |f| &mut f.new_per_day),
+            ("sprint_new_per_day", |f| &mut f.sprint_new_per_day),
+        ];
+        for (name, field) in fields {
+            assert!(errors(|f| *field(f) = "0".into()).is_empty());
+            for bad in ["", "-1", "1.5", "x"] {
+                assert_eq!(errors(|f| *field(f) = bad.into()), [name], "{name}={bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sprint_profile_intervals_are_validated() {
+        // Потолок Подготовки меньше общего минимального интервала.
+        assert_eq!(
+            errors(|f| f.sprint_max_interval = "2".into()),
+            ["sprint_max_interval"]
+        );
+        assert!(errors(|f| f.sprint_max_interval = "3".into()).is_empty());
+        // Потолок Обучения тоже проверяется отдельно.
+        assert_eq!(errors(|f| f.max_interval = "2".into()), ["max_interval"]);
+    }
+
+    #[test]
+    fn mode_must_be_known() {
+        assert_eq!(errors(|f| f.mode = "x".into()), ["mode"]);
+        let mut f = good();
+        f.mode = "sprint".into();
+        assert_eq!(f.parse(&zones()).unwrap().mode, Mode::Sprint);
+    }
+
+    #[test]
     fn multipliers_and_divider_must_be_at_least_one() {
-        let fields: [(&str, Field); 3] = [
+        let fields: [(&str, Field); 5] = [
+            ("sprint_clean_multiplier", |f| {
+                &mut f.sprint_clean_multiplier
+            }),
+            ("sprint_clean_multiplier_hard", |f| {
+                &mut f.sprint_clean_multiplier_hard
+            }),
             ("clean_multiplier", |f| &mut f.clean_multiplier),
             ("clean_multiplier_hard", |f| &mut f.clean_multiplier_hard),
             ("notes_divider", |f| &mut f.notes_divider),
@@ -224,16 +327,16 @@ mod tests {
     fn reset_interval_must_not_exceed_max_interval() {
         assert_eq!(
             errors(|f| {
-                f.reset_interval = "61".into();
+                f.reset_interval = "181".into();
             }),
             ["reset_interval"]
         );
-        assert!(
-            errors(|f| {
-                f.reset_interval = "60".into();
-            })
-            .is_empty()
+        // Потолок Подготовки (45) тоже ограничивает интервал после сброса.
+        assert_eq!(
+            errors(|f| f.reset_interval = "46".into()),
+            ["sprint_max_interval"]
         );
+        assert!(errors(|f| f.reset_interval = "45".into()).is_empty());
     }
 
     #[test]

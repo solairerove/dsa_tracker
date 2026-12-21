@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use super::{AppState, internal, render};
+use dsa_tracker::domain::mode::Mode;
 use dsa_tracker::repo::{self, AppSettings, DeletePattern, PatternUsage, load_settings};
 use dsa_tracker::settings_form::{Direction, FieldErrors, SettingsForm, timezones};
 
@@ -24,6 +25,10 @@ struct Field {
 
 struct FieldGroup {
     title: &'static str,
+    /// Пояснение под заголовком (для профилей режимов).
+    hint: &'static str,
+    /// Профиль выбранного режима.
+    active: bool,
     fields: Vec<Field>,
 }
 
@@ -41,6 +46,8 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
     vec![
         FieldGroup {
             title: "Лимиты времени, мин (дольше — Reset)",
+            hint: "",
+            active: false,
             fields: vec![
                 field("limit_easy", "Easy", "", &f.limit_easy, false),
                 field("limit_medium", "Medium", "", &f.limit_medium, false),
@@ -48,7 +55,9 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
             ],
         },
         FieldGroup {
-            title: "Интервалы",
+            title: "Интервалы (общие для обоих режимов)",
+            hint: "",
+            active: false,
             fields: vec![
                 field(
                     "min_interval",
@@ -64,6 +73,45 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
                     &f.reset_interval,
                     false,
                 ),
+                field(
+                    "notes_divider",
+                    "Делитель за Notes",
+                    "ступенька вниз",
+                    &f.notes_divider,
+                    true,
+                ),
+            ],
+        },
+        FieldGroup {
+            title: "Цель",
+            hint: "",
+            active: false,
+            fields: vec![
+                field("soon_days", "«Скоро», дн", "", &f.soon_days, false),
+                field("goal_total", "Цель, задач", "", &f.goal_total, false),
+            ],
+        },
+    ]
+}
+
+/// Два блока профилей: Обучение и Подготовка. Неактивный тоже редактируется.
+fn profile_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
+    let field = |name, label, hint, value: &String, decimal| Field {
+        name,
+        label,
+        hint,
+        value: value.clone(),
+        decimal,
+        error: errors.get(name).cloned(),
+    };
+    let f = form;
+    let learn = Mode::Learn.as_str() == f.mode;
+    vec![
+        FieldGroup {
+            title: "Обучение",
+            hint: "На годы: длинные интервалы, мало задач в день, сначала новая задача, потом повторы. Оценка — про понимание подхода, а не про память.",
+            active: learn,
+            fields: vec![
                 field(
                     "max_interval",
                     "Максимальный интервал, дн",
@@ -86,18 +134,6 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
                     true,
                 ),
                 field(
-                    "notes_divider",
-                    "Делитель за Notes",
-                    "ступенька вниз",
-                    &f.notes_divider,
-                    true,
-                ),
-            ],
-        },
-        FieldGroup {
-            title: "Очередь и цель",
-            fields: vec![
-                field(
                     "max_repeats_per_day",
                     "Повторов в день максимум",
                     "остальное переносится",
@@ -111,8 +147,48 @@ fn field_groups(form: &SettingsForm, errors: &FieldErrors) -> Vec<FieldGroup> {
                     &f.new_per_day,
                     false,
                 ),
-                field("soon_days", "«Скоро», дн", "", &f.soon_days, false),
-                field("goal_total", "Цель, задач", "", &f.goal_total, false),
+            ],
+        },
+        FieldGroup {
+            title: "Подготовка",
+            hint: "Спринт за 1–3 месяца до собеседования: короткие интервалы, много повторов, новые не обязательны. Решение по памяти считается.",
+            active: !learn,
+            fields: vec![
+                field(
+                    "sprint_max_interval",
+                    "Максимальный интервал, дн",
+                    "",
+                    &f.sprint_max_interval,
+                    false,
+                ),
+                field(
+                    "sprint_clean_multiplier",
+                    "Множитель за Clean",
+                    "",
+                    &f.sprint_clean_multiplier,
+                    true,
+                ),
+                field(
+                    "sprint_clean_multiplier_hard",
+                    "Множитель за Clean (Hard)",
+                    "",
+                    &f.sprint_clean_multiplier_hard,
+                    true,
+                ),
+                field(
+                    "sprint_max_repeats_per_day",
+                    "Повторов в день максимум",
+                    "остальное переносится",
+                    &f.sprint_max_repeats_per_day,
+                    false,
+                ),
+                field(
+                    "sprint_new_per_day",
+                    "Новых в день",
+                    "0 — новые не обязательны",
+                    &f.sprint_new_per_day,
+                    false,
+                ),
             ],
         },
     ]
@@ -143,6 +219,9 @@ struct PatternItem {
 struct SettingsPage {
     active: &'static str,
     groups: Vec<FieldGroup>,
+    profiles: Vec<FieldGroup>,
+    mode: String,
+    mode_error: Option<String>,
     zones: Vec<String>,
     timezone: String,
     timezone_error: Option<String>,
@@ -205,7 +284,11 @@ async fn page(state: &AppState, status: StatusCode, ps: PageState) -> Response {
     };
     let form = ps.form.unwrap_or_else(|| {
         if ps.defaults {
-            SettingsForm::from(&AppSettings::defaults(settings.timezone.clone()))
+            // Оба профиля и общие поля — по умолчанию; режим и пояс не трогаем.
+            SettingsForm::from(&AppSettings {
+                mode: settings.mode,
+                ..AppSettings::defaults(settings.timezone.clone())
+            })
         } else {
             SettingsForm::from(&settings)
         }
@@ -221,6 +304,9 @@ async fn page(state: &AppState, status: StatusCode, ps: PageState) -> Response {
     let mut resp = render(SettingsPage {
         active: "settings",
         groups: field_groups(&form, &ps.errors),
+        profiles: profile_groups(&form, &ps.errors),
+        mode: form.mode.clone(),
+        mode_error: ps.errors.get("mode").cloned(),
         zones,
         timezone: form.timezone.clone(),
         timezone_error: ps.errors.get("timezone").cloned(),
@@ -414,4 +500,28 @@ mod tests {
             assert_eq!(problems_label(n), label);
         }
     }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+pub(super) struct ModeForm {
+    mode: String,
+}
+
+/// Переключение режима с экрана «Сегодня». htmx получает `HX-Redirect`, обычная форма — 303.
+pub(super) async fn set_mode(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Form(form): Form<ModeForm>,
+) -> Response {
+    let Some(mode) = dsa_tracker::domain::mode::Mode::parse(&form.mode) else {
+        return (StatusCode::BAD_REQUEST, "Неизвестный режим").into_response();
+    };
+    if let Err(e) = repo::set_mode(&state.pool, mode).await {
+        return internal(&e.to_string());
+    }
+    if headers.contains_key("hx-request") {
+        return (StatusCode::OK, [("HX-Redirect", "/")]).into_response();
+    }
+    Redirect::to("/").into_response()
 }

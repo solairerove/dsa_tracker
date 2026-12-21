@@ -8,6 +8,25 @@
   {% if invalid %}<p class="error" role="alert">Не сохранено: проверьте отмеченные поля.</p>{% endif %}
   {% if defaults %}<p class="notice" role="status">Подставлены значения по умолчанию. Нажмите «Сохранить», чтобы применить.</p>{% endif %}
   <form method="post" action="/settings" class="settings" novalidate>
+    <fieldset class="mode-pick">
+      <legend>Режим</legend>
+      <label class="radio"><input type="radio" name="mode" value="learn"{% if mode == "learn" %} checked{% endif %}> Обучение</label>
+      <label class="radio"><input type="radio" name="mode" value="sprint"{% if mode == "sprint" %} checked{% endif %}> Подготовка</label>
+      {% if let Some(e) = mode_error %}<em class="field-error">{{ e }}</em>{% endif %}
+    </fieldset>
+    {% for g in profiles %}
+    <fieldset class="profile{% if g.active %} active{% endif %}">
+      <legend>{{ g.title }}{% if g.active %} <span class="badge-active">активен</span>{% endif %}</legend>
+      <p class="profile-hint">{{ g.hint }}</p>
+      {% for f in g.fields %}
+      <label class="setting">
+        <span>{{ f.label }}{% if !f.hint.is_empty() %} <small>{{ f.hint }}</small>{% endif %}</span>
+        <input type="text" name="{{ f.name }}" value="{{ f.value }}" inputmode="{% if f.decimal %}decimal{% else %}numeric{% endif %}" autocomplete="off"{% if f.error.is_some() %} aria-invalid="true"{% endif %}>
+        {% if let Some(e) = f.error %}<em class="field-error">{{ e }}</em>{% endif %}
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
     {% for g in groups %}
     <fieldset>
       <legend>{{ g.title }}</legend>
@@ -77,19 +96,15 @@
 </section>
 
 <section class="card">
-  <h2>Импорт</h2>
-  <p>CSV, выгруженный из листа Log (Файл → Скачать → CSV).</p>
+  <h2>Резервная копия</h2>
+  <p><a href="/export.json" download>Скачать JSON</a> — паттерны, задачи, попытки (с режимом) и настройки целиком.</p>
+  <h3>Восстановление</h3>
+  <p>Загрузите JSON из экспорта. Сначала покажем превью, дубли пропускаются.</p>
   <form method="post" action="/import/preview" enctype="multipart/form-data">
-    <input type="file" name="file" accept=".csv,text/csv" required>
+    <input type="file" name="file" accept=".json,application/json" required>
+    <label class="check"><input type="checkbox" name="restore_settings" value="1"> Также восстановить настройки</label>
     <button type="submit">Показать превью</button>
   </form>
-</section>
-<section class="card">
-  <h2>Экспорт</h2>
-  <p>
-    <a href="/export.csv" download>Скачать CSV</a> — формат листа Log, импортируется обратно.<br>
-    <a href="/export.json" download>Скачать JSON</a> — паттерны, задачи, попытки и настройки целиком.
-  </p>
 </section>
 
 {% if saved %}

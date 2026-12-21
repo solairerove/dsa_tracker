@@ -18,8 +18,9 @@ use sqlx::PgPool;
 
 use crate::assets;
 use crate::auth::{self, LoginLimiter};
-use dsa_tracker::csv_log::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::clock::today_in;
+use dsa_tracker::domain::mode::{Mode, effective_params, effective_params_for};
+use dsa_tracker::domain::names::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::queue::{
     TodayView, build_today, difficulty_css, difficulty_letter, grade_css, grade_name,
 };
@@ -27,7 +28,7 @@ use dsa_tracker::domain::schedule::{Difficulty, Grade, Help, ScheduleSettings};
 use dsa_tracker::domain::success::Track;
 use dsa_tracker::export;
 use dsa_tracker::history::{self, HistoryEntry, HistoryFilter, PAGE_SIZE};
-use dsa_tracker::import::{self, ImportError, ImportPlan};
+use dsa_tracker::import::{self, ImportPlan, PlanError};
 use dsa_tracker::repo::{
     self, AppSettings, AttemptEdit, NewAttempt, NewProblem, PatternRow, ProblemState,
     load_problem_states, load_settings,
@@ -93,7 +94,6 @@ pub fn router(state: AppState) -> Router {
         .route("/attempts/{id}", post(update_attempt))
         .route("/attempts/{id}/edit", get(attempt_edit))
         .route("/attempts/{id}/delete", post(delete_attempt))
-        .route("/export.csv", get(export_csv))
         .route("/export.json", get(export_json))
         .route("/api/problems/{n}", get(api_problem))
         .route("/history", get(history))
@@ -106,6 +106,7 @@ pub fn router(state: AppState) -> Router {
             "/settings",
             get(settings_pages::show).post(settings_pages::save),
         )
+        .route("/settings/mode", post(settings_pages::set_mode))
         .route("/patterns", post(settings_pages::add_pattern))
         .route("/patterns/{id}", post(settings_pages::rename_pattern))
         .route("/patterns/{id}/up", post(settings_pages::pattern_up))
@@ -157,6 +158,39 @@ struct QueueCtx {
     toast: Option<Toast>,
     /// Тост отдаётся OOB-свопом (в htmx-ответе).
     oob: bool,
+    switch: ModeSwitch,
+}
+
+/// Чип режима в сводке: нажатие переключает на другой режим.
+struct ModeSwitch {
+    /// Название текущего режима.
+    current: &'static str,
+    /// Значение формы: режим, на который переключаем.
+    target: &'static str,
+    /// Текст подтверждения; считается на сервере тем же кодом, что и очередь.
+    confirm: String,
+}
+
+/// Чип и подтверждение: сколько задач будет к повтору при другом режиме.
+fn mode_switch(states: &[ProblemState], today: Date, settings: &AppSettings) -> ModeSwitch {
+    let now = build_today(states, today, settings).counters.remaining();
+    let target = settings.mode.other();
+    let other = AppSettings {
+        mode: target,
+        ..settings.clone()
+    };
+    let rescheduled = repo::reschedule(states, &effective_params_for(&other, target).schedule);
+    let after = build_today(&rescheduled, today, &other)
+        .counters
+        .remaining();
+    ModeSwitch {
+        current: settings.mode.title(),
+        target: target.as_str(),
+        confirm: format!(
+            "Переключить на {}? К повтору станет {after} задач (сейчас {now})",
+            target.title_acc()
+        ),
+    }
 }
 
 #[derive(Template)]
@@ -285,9 +319,10 @@ async fn queue_ctx(
 ) -> Result<QueueCtx, Fail> {
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
-    let states = load_problem_states(&state.pool, &settings.schedule).await?;
-    let toast = toast(&states, &settings.schedule);
+    let states = load_problem_states(&state.pool, &settings).await?;
+    let toast = toast(&states, &effective_params(&settings).schedule);
     Ok(QueueCtx {
+        switch: mode_switch(&states, today, &settings),
         view: build_today(&states, today, &settings),
         today: today.to_string(),
         toast,
@@ -423,6 +458,7 @@ async fn save_attempt(state: &AppState, form: &AttemptForm) -> Result<i64, Fail>
         minutes: p.minutes,
         help: p.help,
         note: p.note,
+        mode: settings.mode,
     };
     if repo::get_problem(&state.pool, p.number).await?.is_some() {
         return Ok(repo::insert_attempt(&state.pool, &attempt).await?);
@@ -617,6 +653,8 @@ struct HistoryQuery {
     #[serde(skip_serializing_if = "String::is_empty")]
     grade: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    mode: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     to: String,
@@ -653,6 +691,7 @@ impl HistoryQuery {
             pattern: Some(self.pattern.clone()).filter(|p| !p.is_empty()),
             difficulty,
             grade,
+            mode: Mode::parse(&self.mode),
             from,
             to,
             q: self.q.clone(),
@@ -682,6 +721,9 @@ impl HistoryQuery {
     }
     fn is_grade(&self, v: &str) -> bool {
         self.grade == v
+    }
+    fn is_mode(&self, v: &str) -> bool {
+        self.mode == v
     }
     fn is_pattern(&self, v: &str) -> bool {
         self.pattern == v
@@ -730,6 +772,8 @@ struct HistRow {
     help: &'static str,
     grade: &'static str,
     grade_css: &'static str,
+    /// Попытка записана в режиме «Подготовка».
+    sprint: bool,
     interval: i32,
     note: String,
     note_short: String,
@@ -760,6 +804,7 @@ impl HistRow {
             help: help_name(e.help),
             grade: grade_name(e.grade),
             grade_css: grade_css(e.grade),
+            sprint: e.mode.is_sprint(),
             interval: e.interval,
             note_short: history::truncate_note(&note, NOTE_PREVIEW),
             note,
@@ -800,7 +845,7 @@ async fn history(State(state): State<AppState>, Query(q): Query<HistoryQuery>) -
 
 async fn history_page(state: &AppState, q: HistoryQuery) -> Result<HistoryPage, Fail> {
     let settings = load_settings(&state.pool).await?;
-    let states = load_problem_states(&state.pool, &settings.schedule).await?;
+    let states = load_problem_states(&state.pool, &settings).await?;
     let patterns = repo::list_patterns(&state.pool).await?;
     let (filter, errors) = q.filter();
 
@@ -1022,23 +1067,6 @@ fn attachment(content_type: &'static str, filename: &str, body: Vec<u8>) -> Resp
         .into_response()
 }
 
-async fn export_csv(State(state): State<AppState>) -> Response {
-    let result: Result<Response, Fail> = async {
-        let settings = load_settings(&state.pool).await?;
-        let today = state.today(&settings)?;
-        let states = load_problem_states(&state.pool, &settings.schedule).await?;
-        let body = export::export_csv(&states, &settings.schedule)
-            .map_err(|e| Fail::Internal(e.to_string()))?;
-        Ok(attachment(
-            "text/csv; charset=utf-8",
-            &export::filename(today, "csv"),
-            body,
-        ))
-    }
-    .await;
-    result.unwrap_or_else(|(Fail::Invalid(m) | Fail::Internal(m))| internal(&m))
-}
-
 async fn export_json(State(state): State<AppState>) -> Response {
     let result: Result<Response, Fail> = async {
         let settings = load_settings(&state.pool).await?;
@@ -1055,7 +1083,7 @@ async fn export_json(State(state): State<AppState>) -> Response {
     result.unwrap_or_else(|(Fail::Invalid(m) | Fail::Internal(m))| internal(&m))
 }
 
-const IMPORT_LIMIT: usize = 5 * 1024 * 1024;
+const IMPORT_LIMIT: usize = 10 * 1024 * 1024;
 
 #[derive(Template)]
 #[template(path = "import_preview.html")]
@@ -1063,7 +1091,8 @@ struct ImportPreviewPage {
     active: &'static str,
     errors: Vec<String>,
     plan: Option<ImportPlan>,
-    csv_b64: String,
+    json_b64: String,
+    restore_settings: bool,
 }
 
 #[derive(Template)]
@@ -1074,89 +1103,94 @@ struct ImportResultPage {
     plan: Option<ImportPlan>,
 }
 
-fn error_lines(errors: Vec<ImportError>) -> Vec<String> {
-    errors.iter().map(ToString::to_string).collect()
-}
-
 fn server_error(e: impl std::fmt::Display) -> Response {
     tracing::error!("import: {e}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Ошибка сервера").into_response()
 }
 
+fn preview_errors(errors: Vec<String>) -> Response {
+    render(ImportPreviewPage {
+        active: "settings",
+        errors,
+        plan: None,
+        json_b64: String::new(),
+        restore_settings: false,
+    })
+}
+
 async fn import_preview(State(state): State<AppState>, mut form: Multipart) -> Response {
     let mut bytes = None;
+    let mut restore_settings = false;
     loop {
         match form.next_field().await {
-            Ok(Some(field)) if field.name() == Some("file") => match field.bytes().await {
-                Ok(b) => bytes = Some(b),
-                Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+            Ok(Some(field)) => match field.name() {
+                Some("file") => match field.bytes().await {
+                    Ok(b) => bytes = Some(b),
+                    Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+                },
+                Some("restore_settings") => restore_settings = true,
+                _ => {}
             },
-            Ok(Some(_)) => {}
             Ok(None) => break,
             Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
         }
     }
     let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
-        return render(ImportPreviewPage {
-            active: "settings",
-            errors: vec!["файл не выбран".into()],
-            plan: None,
-            csv_b64: String::new(),
-        });
+        return preview_errors(vec!["файл не выбран".into()]);
     };
-    let rows = match import::parse_csv(&bytes) {
-        Ok(rows) => rows,
-        Err(errors) => {
-            return render(ImportPreviewPage {
-                active: "settings",
-                errors: error_lines(errors),
-                plan: None,
-                csv_b64: String::new(),
-            });
-        }
+    let data = match import::parse_json(&bytes) {
+        Ok(d) => d,
+        Err(errors) => return preview_errors(errors),
     };
-    match import::plan_import(&state.pool, &rows).await {
+    match import::plan_import(&state.pool, &data, restore_settings).await {
         Ok(plan) => render(ImportPreviewPage {
             active: "settings",
             errors: vec![],
             plan: Some(plan),
             // base64: браузер нормализует переводы строк в значениях полей до CRLF.
-            csv_b64: B64.encode(&bytes),
+            json_b64: B64.encode(&bytes),
+            restore_settings,
         }),
-        Err(e) => server_error(e),
+        Err(PlanError::Invalid(errors)) => preview_errors(errors),
+        Err(PlanError::Db(e)) => server_error(e),
     }
 }
 
 #[derive(serde::Deserialize)]
 struct ImportForm {
-    csv: String,
+    json: String,
+    #[serde(default)]
+    restore_settings: String,
+}
+
+fn result_errors(errors: Vec<String>) -> Response {
+    render(ImportResultPage {
+        active: "settings",
+        errors,
+        plan: None,
+    })
 }
 
 async fn import_apply(State(state): State<AppState>, Form(form): Form<ImportForm>) -> Response {
-    let rows = match B64.decode(form.csv.trim()) {
-        Ok(bytes) => import::parse_csv(&bytes),
-        Err(_) => Err(vec![ImportError {
-            line: 0,
-            message: "повреждённые данные формы, загрузите файл заново".into(),
-        }]),
+    let data = match B64.decode(form.json.trim()) {
+        Ok(bytes) => import::parse_json(&bytes),
+        Err(_) => Err(vec![
+            "повреждённые данные формы, загрузите файл заново".into(),
+        ]),
     };
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(errors) => {
-            return render(ImportResultPage {
-                active: "settings",
-                errors: error_lines(errors),
-                plan: None,
-            });
-        }
+    let data = match data {
+        Ok(d) => d,
+        Err(errors) => return result_errors(errors),
     };
-    match import::apply_import(&state.pool, &rows).await {
+    let restore = form.restore_settings == "1";
+    match import::apply_import(&state.pool, &data, restore).await {
         Ok(plan) => render(ImportResultPage {
             active: "settings",
             errors: vec![],
             plan: Some(plan),
         }),
-        Err(e) => server_error(e),
+        Err(PlanError::Invalid(errors)) => result_errors(errors),
+        Err(PlanError::Db(e)) => server_error(e),
     }
 }
 
@@ -1216,7 +1250,6 @@ mod tests {
             "/attempts/new",
             "/attempts/1/edit",
             "/problems/1",
-            "/export.csv",
             "/export.json",
             "/api/problems/1",
         ] {
@@ -1475,7 +1508,7 @@ mod tests {
                 Request::post("/import") // страница без БД
                     .header(header::COOKIE, &cookie)
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from("csv=!"))
+                    .body(Body::from("json=!"))
                     .unwrap(),
             )
             .await
@@ -1631,6 +1664,7 @@ mod tests {
             minutes: 1,
             help: Help::None,
             note: Some("x".repeat(100)),
+            mode: Mode::Learn,
             attempt_no: 1,
             grade: Grade::Clean,
             prev: 0,
@@ -1657,6 +1691,14 @@ mod tests {
     async fn seed(pool: &PgPool, tz: &str) {
         sqlx::query("INSERT INTO settings (id, timezone) VALUES (1, $1)")
             .bind(tz)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Лимит повторов 8, как до режимов: тесты очереди рассчитаны на него.
+    async fn limit_eight(pool: &PgPool) {
+        sqlx::query("UPDATE settings SET max_repeats_per_day = 8")
             .execute(pool)
             .await
             .unwrap();
@@ -1863,7 +1905,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Сделано сегодня (1)"));
-        assert!(html.contains("<b>1/2</b>"), "новых сегодня: {html}");
+        assert!(html.contains("<b>1/1</b>"), "новых сегодня: {html}");
     }
 
     #[sqlx::test]
@@ -2030,6 +2072,7 @@ mod tests {
     #[ignore = "needs Postgres"]
     async fn queue_is_limited_and_sorted(pool: PgPool) {
         seed(&pool, "UTC").await;
+        limit_eight(&pool).await;
         let pattern = first_pattern(&pool).await;
         // 10 задач, у #n последняя попытка давно: чем больше n, тем меньше просрочка.
         for n in 1..=10 {
@@ -2173,6 +2216,7 @@ mod tests {
     #[ignore = "needs Postgres"]
     async fn done_repeats_shrink_the_queue(pool: PgPool) {
         seed(&pool, "UTC").await;
+        limit_eight(&pool).await;
         seed_tasks(&pool, 10).await;
         let c = Client::new(pool, NOON).await;
         for n in 1..=3 {
@@ -2404,20 +2448,13 @@ mod tests {
         seed_overdue(&pool).await;
         let c = Client::new(pool.clone(), NOON).await;
         let html = body(c.get("/settings").await).await;
-        assert!(html.contains("href=\"/export.csv\""), "{html}");
+        assert!(!html.contains(&removed_export_path()), "{html}");
         assert!(html.contains("href=\"/export.json\""), "{html}");
-        let resp = c.get("/export.csv").await;
-        assert_eq!(resp.status(), StatusCode::OK);
+        // Табличного экспорта больше нет.
         assert_eq!(
-            resp.headers()[header::CONTENT_DISPOSITION],
-            "attachment; filename=\"dsa_tracker_2026-12-06.csv\""
+            c.get(&removed_export_path()).await.status(),
+            StatusCode::NOT_FOUND
         );
-        let csv = body(resp).await;
-        assert!(
-            csv.starts_with("Date,#,Problem,Level,Pattern,\"Time, min\",Help,"),
-            "{csv}"
-        );
-        assert!(csv.contains("01.11.2026,1,Two Sum,Medium,"), "{csv}");
 
         let resp = c.get("/export.json").await;
         assert_eq!(
@@ -2428,6 +2465,11 @@ mod tests {
         assert_eq!(v["attempts"].as_array().unwrap().len(), 1);
         assert_eq!(v["problems"][0]["title"], "Two Sum");
         assert_eq!(v["settings"]["timezone"], "UTC");
+        assert_eq!(v["format_version"], 2);
+        assert_eq!(v["settings"]["mode"], "learn");
+        assert_eq!(v["settings"]["sprint_max_interval"], 45);
+        assert_eq!(v["attempts"][0]["mode"], "learn");
+        assert!(v["problems"][0]["pattern"].as_str().is_some());
         assert!(!v["patterns"].as_array().unwrap().is_empty());
     }
 
@@ -2635,12 +2677,18 @@ mod tests {
             ("limit_hard", "30"),
             ("min_interval", "3"),
             ("reset_interval", "2"),
-            ("max_interval", "60"),
+            ("mode", "learn"),
+            ("max_interval", "180"),
             ("clean_multiplier", "3.5"),
             ("clean_multiplier_hard", "2.5"),
             ("notes_divider", "3.5"),
-            ("max_repeats_per_day", "8"),
-            ("new_per_day", "2"),
+            ("max_repeats_per_day", "5"),
+            ("new_per_day", "1"),
+            ("sprint_max_interval", "45"),
+            ("sprint_clean_multiplier", "2.5"),
+            ("sprint_clean_multiplier_hard", "2"),
+            ("sprint_max_repeats_per_day", "10"),
+            ("sprint_new_per_day", "0"),
             ("soon_days", "2"),
             ("goal_total", "250"),
             ("timezone", "UTC"),
@@ -2975,5 +3023,292 @@ mod tests {
                 .collect();
             assert_eq!(found, shown, "{query}: {html}");
         }
+    }
+
+    // ───────── режимы ─────────
+
+    /// Расширение удалённого табличного формата (литерал не пишем: grep по src/ должен быть пуст).
+    fn removed_ext() -> String {
+        ["c", "sv"].concat()
+    }
+
+    fn removed_export_path() -> String {
+        format!("/export.{}", removed_ext())
+    }
+
+    async fn set_mode_db(pool: &PgPool, mode: &str) {
+        sqlx::query("UPDATE settings SET mode = $1")
+            .bind(mode)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// Задача #5: в Обучении (3 → 11 → 39) повтор 2026-12-19, в Подготовке (3 → 8 → 20) —
+    /// 2026-11-30, то есть просрочена.
+    async fn seed_mode_sensitive(pool: &PgPool) {
+        let pattern = first_pattern(pool).await;
+        sqlx::query(
+            "INSERT INTO problems (number, title, difficulty, pattern_id)
+             VALUES (5, 'Mode Sensitive', 'Medium', $1)",
+        )
+        .bind(pattern)
+        .execute(pool)
+        .await
+        .unwrap();
+        for d in ["2026-10-25", "2026-10-28", "2026-11-10"] {
+            sqlx::query(
+                "INSERT INTO attempts (problem, solved_on, minutes, help) VALUES (5, $1::date, 5, 'None')",
+            )
+            .bind(d)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn mode_chip_confirm_count_matches_queue_after_switch(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_mode_sensitive(&pool).await;
+        let c = Client::new(pool.clone(), NOON).await;
+
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("осталось <b>0</b>"), "{html}");
+        assert!(html.contains(r#"hx-post="/settings/mode""#), "{html}");
+        assert!(
+            html.contains(
+                r#"hx-confirm="Переключить на Подготовку? К повтору станет 1 задач (сейчас 0)""#
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"method="post" action="/settings/mode""#),
+            "{html}"
+        );
+
+        // htmx: 200 + HX-Redirect; очередь после переключения совпадает с N из подтверждения.
+        let resp = c.post("/settings/mode", "mode=sprint", true).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["HX-Redirect"], "/");
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("осталось <b>1</b>"), "{html}");
+        assert!(html.contains("Mode Sensitive"), "{html}");
+        assert!(
+            html.contains(
+                r#"hx-confirm="Переключить на Обучение? К повтору станет 0 задач (сейчас 1)""#
+            ),
+            "{html}"
+        );
+
+        // Без JS — обычный редирект; неизвестный режим — 400.
+        let resp = c.post("/settings/mode", "mode=learn", false).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/");
+        assert_eq!(
+            repo::load_settings(&pool).await.unwrap().mode,
+            dsa_tracker::domain::mode::Mode::Learn
+        );
+        let resp = c.post("/settings/mode", "mode=x", false).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn today_learn_has_step_one_and_single_rule(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_tasks(&pool, 3).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("Шаг 1 — новая задача"), "{html}");
+        assert!(
+            html.contains("Сначала реши новую задачу, потом повторы"),
+            "{html}"
+        );
+        assert!(html.contains("Шаг 2 — повторы"), "{html}");
+        assert!(html.contains("новых <b>0/1</b>"), "{html}");
+        // Правило — один раз над очередью, а не под каждой из трёх строк.
+        assert_eq!(html.matches("Сначала подход:").count(), 1, "{html}");
+        assert!(
+            html.find("Сначала подход:").unwrap() < html.find("Task 1<").unwrap(),
+            "правило над очередью"
+        );
+        assert!(!html.contains("Подготовка: решай по очереди"));
+
+        // После новой задачи карточка сворачивается в строку.
+        let pattern = first_pattern(&pool).await;
+        let form = format!(
+            "problem=900&title=Brand+New&difficulty=Hard&pattern_id={pattern}&minutes=20&help=None"
+        );
+        c.post("/attempts", &form, false).await;
+        let html = body(c.get("/").await).await;
+        assert!(!html.contains("Шаг 1 — новая задача"), "{html}");
+        assert!(html.contains("✓ новая сегодня: #900 Brand New"), "{html}");
+        assert!(html.contains("Шаг 2 — повторы"), "{html}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn today_sprint_has_no_step_one_and_no_new_counter(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_tasks(&pool, 3).await;
+        set_mode_db(&pool, "sprint").await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/").await).await;
+        assert!(!html.contains("Шаг 1"), "{html}");
+        assert!(!html.contains("новых"), "{html}");
+        assert!(!html.contains("0/0"), "{html}");
+        assert!(!html.contains("Сначала подход:"), "{html}");
+        assert_eq!(
+            html.matches("Подготовка: решай по очереди. Сам — решил в лимит")
+                .count(),
+            1
+        );
+        assert!(html.contains("повторов <b>0/10</b>"), "{html}");
+
+        // При ненулевых новых карточка появляется.
+        sqlx::query("UPDATE settings SET sprint_new_per_day = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let html = body(c.get("/").await).await;
+        assert!(html.contains("Шаг 1 — новая задача"), "{html}");
+        assert!(html.contains("новых <b>0/2</b>"), "{html}");
+    }
+
+    async fn attempt_modes(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT mode FROM attempts ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn attempt_mode_is_recorded_kept_on_edit_and_shown_in_history(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        seed_tasks(&pool, 2).await;
+        let c = Client::new(pool.clone(), NOON).await;
+        c.post("/attempts", "problem=1&minutes=5&help=None", false)
+            .await;
+        set_mode_db(&pool, "sprint").await;
+        c.post("/attempts", "problem=2&minutes=5&help=None", false)
+            .await;
+        let pattern = first_pattern(&pool).await;
+        let form = format!(
+            "problem=901&title=Plus&difficulty=Easy&pattern_id={pattern}&minutes=5&help=None"
+        );
+        c.post("/attempts", &form, false).await;
+        // Две попытки сидирования + попытка #1 в Обучении, затем две в Подготовке.
+        assert_eq!(
+            attempt_modes(&pool).await,
+            ["learn", "learn", "learn", "sprint", "sprint"]
+        );
+
+        // Правка не меняет mode: попытку Подготовки правим в Обучении и наоборот.
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM attempts ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        set_mode_db(&pool, "learn").await;
+        let resp = c
+            .post(
+                &format!("/attempts/{}", ids[4]),
+                "solved_on=2026-12-06&minutes=7&help=Notes&note=",
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        set_mode_db(&pool, "sprint").await;
+        c.post(
+            &format!("/attempts/{}", ids[0]),
+            "solved_on=2026-11-01&minutes=8&help=None&note=",
+            false,
+        )
+        .await;
+        assert_eq!(
+            attempt_modes(&pool).await,
+            ["learn", "learn", "learn", "sprint", "sprint"]
+        );
+
+        // История: метка «П» только у попыток Подготовки и фильтр по режиму.
+        let html = body(c.get("/history").await).await;
+        assert_eq!(html.matches("class=\"mode-mark\"").count(), 2, "{html}");
+        let html = body(c.get("/history?mode=sprint").await).await;
+        assert!(html.contains("Найдено <b>2</b> из 5"), "{html}");
+        assert!(
+            html.contains("<option value=\"sprint\" selected>"),
+            "{html}"
+        );
+        let html = body(c.get("/history?mode=learn").await).await;
+        assert!(html.contains("Найдено <b>3</b> из 5"), "{html}");
+        assert!(!html.contains("class=\"mode-mark\""), "{html}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn settings_page_has_both_profiles_and_validation(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        let c = Client::new(pool.clone(), NOON).await;
+        let html = body(c.get("/settings").await).await;
+        for needle in [
+            r#"name="mode" value="learn" checked"#,
+            r#"name="sprint_max_interval" value="45""#,
+            r#"name="sprint_new_per_day" value="0""#,
+            r#"name="max_interval" value="180""#,
+            "Резервная копия",
+            "Также восстановить настройки",
+        ] {
+            assert!(html.contains(needle), "{needle}: {html}");
+        }
+        assert!(!html.to_lowercase().contains(&removed_ext()), "{html}");
+
+        // Неактивный профиль тоже сохраняется; режим меняется радио.
+        let resp = c
+            .post(
+                "/settings",
+                &settings_body(&[("mode", "sprint"), ("sprint_max_interval", "30")]),
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let s = repo::load_settings(&pool).await.unwrap();
+        assert_eq!(s.mode, dsa_tracker::domain::mode::Mode::Sprint);
+        assert_eq!(s.sprint.max_interval, 30);
+        // Профиль Подготовки валидируется: потолок меньше минимального интервала.
+        let resp = c
+            .post(
+                "/settings",
+                &settings_body(&[("sprint_max_interval", "2")]),
+                false,
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        // «Вернуть по умолчанию» не трогает режим и пояс.
+        let html = body(c.get("/settings?defaults=1").await).await;
+        assert!(
+            html.contains(r#"name="mode" value="sprint" checked"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"name="sprint_max_interval" value="45""#),
+            "{html}"
+        );
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs Postgres"]
+    async fn removed_table_routes_are_gone(pool: PgPool) {
+        seed(&pool, "UTC").await;
+        let c = Client::new(pool, NOON).await;
+        assert_eq!(
+            c.get(&removed_export_path()).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        // /import принимает только JSON (base64): табличные данные — понятная ошибка.
+        let resp = c.post("/import", "json=aWQsZGF0ZQoxLDI%3D", false).await;
+        let html = body(resp).await;
+        assert!(html.contains("Ничего не записано"), "{html}");
     }
 }

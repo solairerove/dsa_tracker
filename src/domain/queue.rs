@@ -2,6 +2,7 @@
 
 use time::Date;
 
+use crate::domain::mode::{Mode, effective_params};
 use crate::domain::schedule::{Difficulty, Grade, Status, status};
 use crate::domain::success::Track;
 use crate::problems::leetcode_url;
@@ -109,8 +110,25 @@ impl Counters {
     }
 }
 
+/// Новая задача, решённая сегодня.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewItem {
+    pub number: i32,
+    pub title: String,
+}
+
+impl NewItem {
+    /// `#N Название`.
+    pub fn label(&self) -> String {
+        format!("#{} {}", self.number, self.title)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodayView {
+    pub mode: Mode,
+    /// Новые задачи сегодня (первая попытка сегодня), по номеру.
+    pub new_items: Vec<NewItem>,
     /// К повтору сегодня: не больше `max_repeats_per_day` минус уже повторённые.
     pub due: Vec<QueueItem>,
     /// Не поместились в лимит: «переносится на завтра».
@@ -121,6 +139,27 @@ pub struct TodayView {
 }
 
 impl TodayView {
+    /// Показывать «Шаг 1 — новая задача»: в Обучении всегда, в Подготовке — только если
+    /// новые в день не равны нулю.
+    pub fn has_step_one(&self) -> bool {
+        self.mode.is_learn() || self.counters.new_per_day > 0
+    }
+
+    /// Дневная цель новых выполнена.
+    pub fn new_goal_reached(&self) -> bool {
+        i64::try_from(self.counters.new_today).unwrap_or(i64::MAX)
+            >= i64::from(self.counters.new_per_day)
+    }
+
+    /// Новые строкой через запятую.
+    pub fn new_line(&self) -> String {
+        self.new_items
+            .iter()
+            .map(NewItem::label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Повторять есть что, но дневной лимит уже выбран.
     pub fn limit_reached(&self) -> bool {
         self.due.is_empty() && !self.deferred.is_empty()
@@ -168,6 +207,8 @@ pub fn last_note(attempts: &[AttemptRow]) -> Option<&str> {
 }
 
 pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings) -> TodayView {
+    let params = effective_params(settings);
+    let mut new_items = Vec::new();
     let mut queue = Vec::new();
     let mut soon = Vec::new();
     let mut done = Vec::new();
@@ -180,6 +221,10 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
         let new = p.attempts.first().is_some_and(|a| a.solved_on == today);
         if new {
             new_today += 1;
+            new_items.push(NewItem {
+                number: p.number,
+                title: p.title.clone(),
+            });
         }
         let url = leetcode_url(p.slug.as_deref(), &p.title);
         let grades: Vec<Grade> = p.steps.iter().map(|s| s.grade).collect();
@@ -237,12 +282,14 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
     done.sort_by_key(|d| std::cmp::Reverse(d.attempt_id));
 
     // Лимит — на весь день: уже повторённое его расходует.
-    let limit = usize::try_from(settings.max_repeats_per_day)
+    let limit = usize::try_from(params.max_repeats_per_day)
         .unwrap_or(0)
         .saturating_sub(repeats_done_today);
     let deferred = queue.split_off(limit.min(queue.len()));
 
     TodayView {
+        mode: settings.mode,
+        new_items,
         due: queue,
         deferred,
         soon,
@@ -251,9 +298,9 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
             overdue,
             today: due_today,
             new_today,
-            new_per_day: settings.new_per_day,
+            new_per_day: params.new_per_day,
             repeats_done_today,
-            max_repeats_per_day: settings.max_repeats_per_day,
+            max_repeats_per_day: params.max_repeats_per_day,
             total: states.len(),
             goal_total: settings.goal_total,
         },
@@ -274,6 +321,8 @@ mod tests {
             schedule: ScheduleSettings::default(),
             max_repeats_per_day: 8,
             new_per_day: 2,
+            mode: Mode::Learn,
+            sprint: crate::domain::mode::Profile::sprint_default(),
             soon_days: 2,
             goal_total: 250,
             timezone: "UTC".into(),
@@ -301,6 +350,7 @@ mod tests {
                     minutes: 10,
                     help: Help::None,
                     note: None,
+                    mode: Mode::Learn,
                 })
                 .collect(),
             steps: solved

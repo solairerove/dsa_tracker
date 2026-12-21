@@ -1,15 +1,12 @@
-//! Круг импорт → экспорт → импорт. Нужен Postgres:
+//! Круг экспорт → импорт. Нужен Postgres:
 //! `docker compose up -d && cargo test -- --include-ignored`
 
-use dsa_tracker::csv_log::{parse_record, parse_reference, read_records};
-use dsa_tracker::export::{HEADER, export_csv};
-use dsa_tracker::import::{apply_import, parse_csv, plan_import};
-use dsa_tracker::repo::{load_problem_states, load_settings};
+use dsa_tracker::import::{apply_import, parse_json, plan_import};
+use dsa_tracker::repo::{self, load_dump, load_settings};
+use serde_json::Value;
 use sqlx::PgPool;
 
 mod common;
-
-use common::FIXTURE;
 
 async fn init(pool: &PgPool) {
     sqlx::query!("INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
@@ -19,96 +16,101 @@ async fn init(pool: &PgPool) {
 }
 
 async fn export(pool: &PgPool) -> Vec<u8> {
-    let settings = load_settings(pool).await.unwrap();
-    let states = load_problem_states(pool, &settings.schedule).await.unwrap();
-    export_csv(&states, &settings.schedule).unwrap()
+    serde_json::to_vec_pretty(&load_dump(pool).await.unwrap()).unwrap()
+}
+
+/// Дамп без суррогатных id и времени создания: сравнивается содержимое.
+async fn content(pool: &PgPool) -> Value {
+    let mut v: Value = serde_json::from_slice(&export(pool).await).unwrap();
+    for p in v["patterns"].as_array_mut().unwrap() {
+        p.as_object_mut().unwrap().remove("id");
+    }
+    for p in v["problems"].as_array_mut().unwrap() {
+        let o = p.as_object_mut().unwrap();
+        o.remove("pattern_id");
+        o.remove("created_at");
+    }
+    for a in v["attempts"].as_array_mut().unwrap() {
+        let o = a.as_object_mut().unwrap();
+        o.remove("id");
+        o.remove("created_at");
+    }
+    v
 }
 
 #[sqlx::test]
 #[ignore = "needs Postgres"]
-async fn export_roundtrip_matches_fixture(pool: PgPool) {
+async fn export_import_roundtrip_into_empty_db(pool: PgPool) {
     init(&pool).await;
-    let rows = parse_csv(FIXTURE).unwrap_or_else(|e| panic!("{e:?}"));
-    apply_import(&pool, &rows).await.unwrap();
+    let data = common::fixture();
+    apply_import(&pool, &data, false).await.unwrap();
+    // Часть попыток — из режима Подготовка, плюс нестандартные настройки и ручной slug.
+    sqlx::query("UPDATE attempts SET mode = 'sprint' WHERE id % 7 = 0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE problems SET slug = 'custom-slug' WHERE number = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut s = load_settings(&pool).await.unwrap();
+    s.mode = dsa_tracker::domain::mode::Mode::Sprint;
+    s.schedule.max_interval = 120;
+    s.sprint.max_interval = 30;
+    s.sprint.new_per_day = 2;
+    s.goal_total = 111;
+    repo::update_settings(&pool, &s).await.unwrap();
 
-    let exported = export(&pool).await;
+    let first = export(&pool).await;
+    let before = content(&pool).await;
+    assert_eq!(before["format_version"], 2);
 
-    // Файл парсится тем же кодом, что и импорт; заголовок — как в fixture.
-    let exported_records = read_records(exported.as_slice()).unwrap();
-    let header = csv::ReaderBuilder::new()
-        .from_reader(exported.as_slice())
-        .headers()
-        .unwrap()
-        .clone();
-    assert_eq!(header.iter().collect::<Vec<_>>(), HEADER);
+    // Пустая БД: ни паттернов, ни задач, ни попыток; настройки сброшены.
+    sqlx::query("TRUNCATE attempts, problems, patterns RESTART IDENTITY CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    repo::update_settings(&pool, &repo::AppSettings::defaults("UTC"))
+        .await
+        .unwrap();
 
-    // Эталон: строки fixture, стабильно отсортированные по дате
-    // (id в БД растут в порядке файла → при равных датах порядок тот же).
-    let mut fixture_records = read_records(FIXTURE).unwrap();
-    fixture_records.sort_by_key(|r| parse_record(r).unwrap().date);
-    assert_eq!(exported_records.len(), fixture_records.len());
+    let data = parse_json(&first).unwrap_or_else(|e| panic!("{e:?}"));
+    let preview = plan_import(&pool, &data, true).await.unwrap();
+    assert_eq!(preview.new_attempts, data.attempts.len());
+    assert!(preview.settings_restored);
+    let plan = apply_import(&pool, &data, true).await.unwrap();
+    assert_eq!(plan.new_attempts, data.attempts.len());
 
-    let snapshot = common::load_snapshot();
-    let mut seen: std::collections::HashMap<i32, usize> = Default::default();
-    for (i, (got, want)) in exported_records.iter().zip(&fixture_records).enumerate() {
-        // A–H совпадают построчно
-        assert_eq!(
-            parse_record(got).unwrap(),
-            parse_record(want).unwrap(),
-            "строка {}: колонки A–H",
-            i + 1
-        );
-        // J, L–N совпадают со снапшотом расписания (старые колонки таблицы — не эталон)
-        let number = parse_record(got).unwrap().number;
-        let k = seen.entry(number).or_insert(0);
-        let snap = &snapshot[&number][*k];
-        *k += 1;
-        let r = parse_reference(got).unwrap();
-        assert_eq!(
-            (r.grade, r.prev, r.interval, r.review_on.to_string()),
-            (
-                snap.grade.clone(),
-                snap.prev,
-                snap.interval,
-                snap.due.clone()
-            ),
-            "строка {}: колонки J, L–N",
-            i + 1
-        );
-        // I, K — как в fixture (лимит и номер попытки не менялись)
-        for col in [8, 10] {
-            assert_eq!(
-                got.get(col),
-                want.get(col),
-                "строка {}: колонка {col}",
-                i + 1
-            );
-        }
-        // O–Q пустые
-        assert!((14..17).all(|c| got.get(c) == Some("")), "строка {}", i + 1);
-    }
+    // Те же паттерны, задачи, попытки (с mode) и настройки.
+    assert_eq!(content(&pool).await, before);
+    assert!(
+        before["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["mode"] == "sprint")
+    );
 
-    // Импорт экспорта в ту же БД — 0 новых.
-    let rows2 = parse_csv(&exported).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(rows2.len(), rows.len());
-    let preview = plan_import(&pool, &rows2).await.unwrap();
-    assert_eq!(preview.new_attempts, 0);
-    assert_eq!(preview.new_problems, 0);
-    let plan = apply_import(&pool, &rows2).await.unwrap();
-    assert_eq!(plan.new_attempts, 0);
-    assert_eq!(plan.duplicates, rows.len());
+    // Повторный импорт своего же бэкапа — 0 новых.
+    let again = apply_import(&pool, &data, true).await.unwrap();
+    assert_eq!(again.new_attempts, 0);
+    assert_eq!(again.new_problems, 0);
+    assert_eq!(again.duplicates, data.attempts.len());
+    assert!(again.new_patterns.is_empty());
+    assert_eq!(content(&pool).await, before);
 }
 
 #[sqlx::test]
 #[ignore = "needs Postgres"]
 async fn reimporting_export_keeps_export_identical(pool: PgPool) {
     init(&pool).await;
-    apply_import(&pool, &parse_csv(FIXTURE).unwrap())
+    apply_import(&pool, &common::fixture(), false)
         .await
         .unwrap();
-    let first = export(&pool).await;
-    apply_import(&pool, &parse_csv(&first).unwrap())
+    let first = content(&pool).await;
+    let bytes = export(&pool).await;
+    apply_import(&pool, &parse_json(&bytes).unwrap(), true)
         .await
         .unwrap();
-    assert_eq!(export(&pool).await, first);
+    assert_eq!(content(&pool).await, first);
 }
