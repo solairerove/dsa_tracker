@@ -1920,6 +1920,25 @@ mod tests {
                 .unwrap()
         }
 
+        /// Загрузка файла формой `multipart/form-data`, поле `file`.
+        pub(super) async fn upload(&self, path: &str, file: &str) -> Response {
+            let body = format!(
+                "--XXX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.json\"\r\n\r\n\
+                 {file}\r\n--XXX--\r\n"
+            );
+            self.app
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header(header::COOKIE, &self.cookie)
+                        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XXX")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+
         pub(super) async fn post(&self, path: &str, form: &str, htmx: bool) -> Response {
             let mut req = Request::post(path)
                 .header(header::COOKIE, &self.cookie)

@@ -501,3 +501,48 @@ async fn topics_are_collapsed_until_search_or_filter(pool: PgPool) {
         );
     }
 }
+
+#[sqlx::test]
+#[ignore = "needs Postgres"]
+async fn import_of_only_new_control_has_button(pool: PgPool) {
+    seed(&pool, "UTC").await;
+    let pattern: String =
+        sqlx::query_scalar("SELECT name FROM patterns ORDER BY sort_order LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let file = serde_json::json!({
+        "format_version": 3,
+        "patterns": [{"id": 1, "name": pattern}],
+        "problems": [{"number": 7, "title": "Unseen", "difficulty": "Easy",
+                      "pattern_id": 1, "kind": "control"}],
+        "attempts": [],
+    })
+    .to_string();
+    let c = Client::new(pool.clone(), NOON).await;
+    let preview = async || {
+        let resp = c.upload("/import/preview", &file).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        body(resp).await
+    };
+
+    let html = preview().await;
+    assert!(html.contains("Новых задач: <b>1</b>"), "{html}");
+    assert!(html.contains(">Импортировать</button>"), "{html}");
+
+    let json = html
+        .split_once("name=\"json\" value=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .unwrap()
+        .0
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D");
+    let resp = c.post("/import", &format!("json={json}"), false).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(page(&c, "/problems/7").await.contains("ждёт"));
+
+    let html = preview().await;
+    assert!(html.contains("Нечего импортировать"), "{html}");
+    assert!(!html.contains(">Импортировать</button>"), "{html}");
+}
