@@ -1,5 +1,5 @@
 //! Импорт JSON-бэкапа (SPEC §9): разбор, превью и применение одной транзакцией.
-//! Понимает формат `format_version = 2` и старые экспорты (без версии): лишние ключи
+//! Понимает форматы `format_version` 3 и 2 и старые экспорты (без версии): лишние ключи
 //! игнорируются, отсутствующие берутся по умолчанию.
 
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use time::macros::format_description;
 use crate::domain::mode::Mode;
 use crate::domain::names::{parse_difficulty, parse_help};
 use crate::domain::schedule::{Difficulty, Help};
-use crate::repo::{AppSettings, DbDifficulty, DbHelp};
+use crate::repo::{AppSettings, DbDifficulty, DbHelp, ProblemKind};
 use crate::settings_form::{SettingsForm, timezones};
 
 #[derive(Debug, Deserialize, Default)]
@@ -41,6 +41,7 @@ struct RawProblem {
     pattern_id: Option<i64>,
     pattern: Option<String>,
     slug: Option<String>,
+    kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -88,6 +89,8 @@ pub struct ProblemIn {
     pub difficulty: Difficulty,
     pub pattern: String,
     pub slug: Option<String>,
+    /// `None` (ключа нет в файле): новая задача — из списка, у существующей тип не меняется.
+    pub kind: Option<ProblemKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +178,16 @@ pub fn parse_json(bytes: &[u8]) -> Result<ImportData, Vec<String>> {
             err(format!("задача #{n}: пустое название"));
             continue;
         }
+        let kind = match p.kind.as_deref() {
+            None => None,
+            Some(k) => match ProblemKind::parse(k) {
+                Some(k) => Some(k),
+                None => {
+                    err(format!("задача #{n}: неизвестный тип {k:?}"));
+                    continue;
+                }
+            },
+        };
         if !patterns.iter().any(|x| x == pattern) {
             patterns.push(pattern.to_owned());
         }
@@ -184,6 +197,7 @@ pub fn parse_json(bytes: &[u8]) -> Result<ImportData, Vec<String>> {
             difficulty,
             pattern: pattern.to_owned(),
             slug: p.slug.clone().filter(|s| !s.trim().is_empty()),
+            kind,
         });
     }
 
@@ -389,6 +403,48 @@ fn orphan_errors(data: &ImportData, have: &HashSet<i32>) -> Vec<String> {
         .collect()
 }
 
+/// Что уже есть в базе по задаче: тип и есть ли попытки.
+type Existing = HashMap<i32, (ProblemKind, bool)>;
+
+async fn existing_problems<'e, E>(db: E) -> sqlx::Result<Existing>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let rows = sqlx::query!(
+        r#"SELECT number, kind,
+                  EXISTS (SELECT 1 FROM attempts a WHERE a.problem = p.number) AS "solved!"
+           FROM problems p"#
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let kind = ProblemKind::parse(&r.kind).unwrap_or_default();
+            (r.number, (kind, r.solved))
+        })
+        .collect())
+}
+
+/// Задача из списка живёт только с попытками: после импорта таких без попыток быть не должно.
+fn unsolved_list_errors(data: &ImportData, have: &Existing) -> Vec<String> {
+    let in_file: HashSet<i32> = data.attempts.iter().map(|a| a.problem).collect();
+    data.problems
+        .iter()
+        .filter(|p| {
+            let old = have.get(&p.number);
+            let kind = p.kind.or(old.map(|o| o.0)).unwrap_or_default();
+            !kind.is_control() && !in_file.contains(&p.number) && !old.is_some_and(|o| o.1)
+        })
+        .map(|p| {
+            format!(
+                "задача #{}: задача из списка должна иметь хотя бы одну попытку",
+                p.number
+            )
+        })
+        .collect()
+}
+
 /// Превью: ничего не пишет.
 pub async fn plan_import(
     db: &PgPool,
@@ -401,14 +457,12 @@ pub async fn plan_import(
         .await?
         .into_iter()
         .collect();
-    let have: HashSet<i32> = sqlx::query_scalar!("SELECT number FROM problems")
-        .fetch_all(db)
-        .await?
-        .into_iter()
-        .collect();
-    let orphans = orphan_errors(data, &have);
-    if !orphans.is_empty() {
-        return Err(PlanError::Invalid(orphans));
+    let existing = existing_problems(db).await?;
+    let have: HashSet<i32> = existing.keys().copied().collect();
+    let mut errors = orphan_errors(data, &have);
+    errors.extend(unsolved_list_errors(data, &existing));
+    if !errors.is_empty() {
+        return Err(PlanError::Invalid(errors));
     }
     if restore_settings {
         check_settings(db, data).await?;
@@ -478,14 +532,12 @@ pub async fn apply_import(
         .await?
         .into_iter()
         .collect();
-    let have: HashSet<i32> = sqlx::query_scalar!("SELECT number FROM problems")
-        .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .collect();
-    let orphans = orphan_errors(data, &have);
-    if !orphans.is_empty() {
-        return Err(PlanError::Invalid(orphans));
+    let existing = existing_problems(&mut *tx).await?;
+    let have: HashSet<i32> = existing.keys().copied().collect();
+    let mut errors = orphan_errors(data, &have);
+    errors.extend(unsolved_list_errors(data, &existing));
+    if !errors.is_empty() {
+        return Err(PlanError::Invalid(errors));
     }
     let new_settings = match (&data.settings, restore_settings) {
         (Some(raw), true) => {
@@ -518,16 +570,19 @@ pub async fn apply_import(
 
     for p in &data.problems {
         sqlx::query!(
-            r#"INSERT INTO problems (number, title, difficulty, pattern_id, slug)
-               VALUES ($1, $2, $3, (SELECT id FROM patterns WHERE name = $4), $5)
+            r#"INSERT INTO problems (number, title, difficulty, pattern_id, slug, kind)
+               VALUES ($1, $2, $3, (SELECT id FROM patterns WHERE name = $4), $5,
+                       COALESCE($6, 'list'))
                ON CONFLICT (number) DO UPDATE
                SET title = EXCLUDED.title, difficulty = EXCLUDED.difficulty,
-                   pattern_id = EXCLUDED.pattern_id, slug = EXCLUDED.slug"#,
+                   pattern_id = EXCLUDED.pattern_id, slug = EXCLUDED.slug,
+                   kind = COALESCE($6, problems.kind)"#,
             p.number,
             p.title,
             DbDifficulty::from(p.difficulty) as DbDifficulty,
             p.pattern,
             p.slug,
+            p.kind.map(ProblemKind::as_str),
         )
         .execute(&mut *tx)
         .await?;

@@ -1,11 +1,17 @@
 //! Список задач по паттернам и slug (SPEC §7.3, §7.4). Чистые функции: без БД и HTTP.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+
 use time::Date;
 
-use crate::domain::schedule::{Difficulty, Grade};
+use crate::domain::schedule::{Difficulty, Grade, ScheduleSettings};
 use crate::domain::success::{is_weak, success_pct};
+use crate::domain::topic::{
+    FirstAttempt, TopicState, passed, result_css, result_label, summary, topic_state,
+};
 use crate::history::matches_query;
-use crate::repo::ProblemState;
+use crate::repo::{Control, ProblemState};
 
 /// Slug из названия, как на LeetCode: lowercase, `( ) ' ’` удаляются, всё прочее кроме
 /// `a-z0-9` → `-`, повторы схлопнуты, края обрезаны.
@@ -50,6 +56,13 @@ pub struct ProblemFilter {
     pub q: String,
 }
 
+impl ProblemFilter {
+    /// «К повтору», «слабые» и «последняя не Clean» — только про список.
+    pub fn hides_controls(&self) -> bool {
+        self.due_only || self.unclean_only || self.weak_only
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProblemRow {
     pub number: i32,
@@ -62,11 +75,84 @@ pub struct ProblemRow {
     pub days_left: i64,
 }
 
+/// Результат первой попытки контрольной.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlResult {
+    pub label: &'static str,
+    pub css: &'static str,
+    pub minutes: i32,
+    pub date: Date,
+    pub id: i64,
+    /// Сколько раз перерешана после первой.
+    pub retakes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlRow {
+    pub number: i32,
+    pub title: String,
+    pub slug: Option<String>,
+    pub difficulty: Difficulty,
+    /// `None` — ждёт.
+    pub result: Option<ControlResult>,
+}
+
+pub fn control_result(c: &Control, limits: &ScheduleSettings) -> Option<ControlResult> {
+    let a = c.attempts.first()?;
+    let limit = limits.limit(c.difficulty);
+    Some(ControlResult {
+        label: result_label(a.help, a.minutes, limit),
+        css: result_css(a.help, a.minutes, limit),
+        minutes: a.minutes,
+        date: a.solved_on,
+        id: a.id,
+        retakes: c.attempts.len() - 1,
+    })
+}
+
+/// Состояние топика по первым попыткам его контрольных.
+pub fn pattern_state(controls: &[Control], pattern: &str, limits: &ScheduleSettings) -> TopicState {
+    let firsts: Vec<FirstAttempt> = controls
+        .iter()
+        .filter(|c| c.pattern == pattern)
+        .filter_map(|c| {
+            let a = c.attempts.first()?;
+            Some(FirstAttempt {
+                solved_on: a.solved_on,
+                id: a.id,
+                passed: passed(a.help, a.minutes, limits.limit(c.difficulty)),
+            })
+        })
+        .collect();
+    topic_state(&firsts)
+}
+
+/// Сводка по топикам, где есть хотя бы одна задача (из списка или контрольная).
+pub fn topics_summary(
+    states: &[ProblemState],
+    controls: &[Control],
+    limits: &ScheduleSettings,
+) -> String {
+    let patterns: BTreeSet<&str> = states
+        .iter()
+        .map(|p| p.pattern.as_str())
+        .chain(controls.iter().map(|c| c.pattern.as_str()))
+        .collect();
+    let all: Vec<TopicState> = patterns
+        .into_iter()
+        .map(|p| pattern_state(controls, p, limits))
+        .collect();
+    summary(&all)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub pattern: String,
+    pub state: TopicState,
     /// Прошедшие фильтр.
     pub rows: Vec<ProblemRow>,
+    /// Контрольные, прошедшие поиск: сначала ждущие по номеру, потом свежие сверху.
+    pub controls: Vec<ControlRow>,
     /// Следующие три числа — по всему паттерну, без учёта фильтров.
     pub total: usize,
     /// Доля задач с последней оценкой Clean, %.
@@ -98,9 +184,39 @@ fn percent(part: usize, total: usize) -> u32 {
     (part as f64 * 100.0 / total as f64).round() as u32
 }
 
+fn control_rows(
+    controls: &[Control],
+    pattern: &str,
+    limits: &ScheduleSettings,
+    filter: &ProblemFilter,
+) -> Vec<ControlRow> {
+    // Фильтры по расписанию и оценкам к контрольным неприменимы.
+    if filter.hides_controls() {
+        return Vec::new();
+    }
+    let mut rows: Vec<ControlRow> = controls
+        .iter()
+        .filter(|c| c.pattern == pattern && matches_query(&filter.q, c.number, &c.title))
+        .map(|c| ControlRow {
+            number: c.number,
+            title: c.title.clone(),
+            slug: c.slug.clone(),
+            difficulty: c.difficulty,
+            result: control_result(c, limits),
+        })
+        .collect();
+    rows.sort_by_key(|r| {
+        let used = r.result.as_ref().map(|x| Reverse((x.date, x.id)));
+        (used, r.number)
+    });
+    rows
+}
+
 /// Группы в порядке `patterns`; группы без подходящих задач не возвращаются.
 pub fn build_groups(
     states: &[ProblemState],
+    controls: &[Control],
+    limits: &ScheduleSettings,
     patterns: &[&str],
     today: Date,
     filter: &ProblemFilter,
@@ -134,7 +250,8 @@ pub fn build_groups(
                 .filter(|r| !filter.weak_only || is_weak(&r.grades))
                 .filter(|r| matches_query(&filter.q, r.number, &r.title))
                 .collect();
-            if rows.is_empty() {
+            let control_rows = control_rows(controls, pattern, limits, filter);
+            if rows.is_empty() && control_rows.is_empty() {
                 return None;
             }
             match sort {
@@ -149,7 +266,9 @@ pub fn build_groups(
             }
             Some(Group {
                 pattern: (*pattern).to_owned(),
+                state: pattern_state(controls, pattern, limits),
                 rows,
+                controls: control_rows,
                 total,
                 clean_pct: percent(clean, total),
                 due,
@@ -201,7 +320,15 @@ mod tests {
     }
 
     fn groups(filter: ProblemFilter, sort: Sort) -> Vec<Group> {
-        build_groups(&sample(), &PATTERNS, TODAY, &filter, sort)
+        build_groups(
+            &sample(),
+            &[],
+            &ScheduleSettings::default(),
+            &PATTERNS,
+            TODAY,
+            &filter,
+            sort,
+        )
     }
 
     fn numbers(g: &Group) -> Vec<i32> {
@@ -311,7 +438,15 @@ mod tests {
             with(3, &[Reset, Reset]),        // 0%, но всего две попытки
         ];
         let found = |filter| {
-            let g = build_groups(&states, &PATTERNS, TODAY, &filter, Sort::Success);
+            let g = build_groups(
+                &states,
+                &[],
+                &ScheduleSettings::default(),
+                &PATTERNS,
+                TODAY,
+                &filter,
+                Sort::Success,
+            );
             numbers(&g[0])
         };
         let weak = ProblemFilter {

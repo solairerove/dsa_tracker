@@ -222,6 +222,47 @@ pub struct AttemptRow {
     pub mode: Mode,
 }
 
+/// Тип задачи: из списка (в ротации) или контрольная (SPEC §5б).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProblemKind {
+    #[default]
+    List,
+    Control,
+}
+
+impl ProblemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Control => "control",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "list" => Some(Self::List),
+            "control" => Some(Self::Control),
+            _ => None,
+        }
+    }
+
+    pub fn is_control(self) -> bool {
+        self == Self::Control
+    }
+}
+
+/// Контрольная задача с попытками: расписания у неё нет. Без попыток — «ждёт».
+#[derive(Debug, Clone)]
+pub struct Control {
+    pub number: i32,
+    pub title: String,
+    pub slug: Option<String>,
+    pub difficulty: Difficulty,
+    pub pattern: String,
+    /// По (solved_on, id); первая решает, остальные — перерешивания.
+    pub attempts: Vec<AttemptRow>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProblemState {
     pub number: i32,
@@ -238,23 +279,17 @@ pub struct ProblemState {
     pub due: Date,
 }
 
-/// Все задачи с попытками и расписанием, по возрастанию номера.
-pub async fn load_problem_states(
+/// Попытки задач одного типа, по задачам, внутри — по (solved_on, id).
+async fn load_attempts(
     pool: &PgPool,
-    app: &AppSettings,
-) -> sqlx::Result<Vec<ProblemState>> {
-    let settings = &effective_params(app).schedule;
-    let problems = sqlx::query!(
-        r#"SELECT p.number, p.title, p.slug, p.difficulty AS "difficulty: DbDifficulty",
-                  pt.name AS pattern
-           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
-           ORDER BY p.number"#
-    )
-    .fetch_all(pool)
-    .await?;
+    kind: ProblemKind,
+) -> sqlx::Result<HashMap<i32, Vec<AttemptRow>>> {
     let attempts = sqlx::query!(
-        r#"SELECT id, problem, solved_on, minutes, help AS "help: DbHelp", note, mode
-           FROM attempts ORDER BY problem, solved_on, id"#
+        r#"SELECT a.id, a.problem, a.solved_on, a.minutes, a.help AS "help: DbHelp", a.note, a.mode
+           FROM attempts a JOIN problems p ON p.number = a.problem
+           WHERE p.kind = $1
+           ORDER BY a.problem, a.solved_on, a.id"#,
+        kind.as_str()
     )
     .fetch_all(pool)
     .await?;
@@ -270,6 +305,51 @@ pub async fn load_problem_states(
             mode: Mode::parse(&a.mode).unwrap_or_default(),
         });
     }
+    Ok(by_problem)
+}
+
+/// Все контрольные, по возрастанию номера.
+pub async fn load_controls(pool: &PgPool) -> sqlx::Result<Vec<Control>> {
+    let problems = sqlx::query!(
+        r#"SELECT p.number, p.title, p.slug, p.difficulty AS "difficulty: DbDifficulty",
+                  pt.name AS pattern
+           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
+           WHERE p.kind = 'control'
+           ORDER BY p.number"#
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut by_problem = load_attempts(pool, ProblemKind::Control).await?;
+    Ok(problems
+        .into_iter()
+        .map(|p| Control {
+            number: p.number,
+            title: p.title,
+            slug: p.slug,
+            difficulty: p.difficulty.into(),
+            pattern: p.pattern,
+            attempts: by_problem.remove(&p.number).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Задачи из списка с попытками и расписанием, по возрастанию номера.
+/// Контрольные сюда не попадают (см. `load_controls`).
+pub async fn load_problem_states(
+    pool: &PgPool,
+    app: &AppSettings,
+) -> sqlx::Result<Vec<ProblemState>> {
+    let settings = &effective_params(app).schedule;
+    let problems = sqlx::query!(
+        r#"SELECT p.number, p.title, p.slug, p.difficulty AS "difficulty: DbDifficulty",
+                  pt.name AS pattern
+           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
+           WHERE p.kind = 'list'
+           ORDER BY p.number"#
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut by_problem = load_attempts(pool, ProblemKind::List).await?;
 
     Ok(problems
         .into_iter()
@@ -463,12 +543,13 @@ pub struct ProblemInfo {
     pub pattern: String,
     /// Заданный вручную; `None` — вычисляется из названия.
     pub slug: Option<String>,
+    pub kind: ProblemKind,
 }
 
 pub async fn get_problem(pool: &PgPool, number: i32) -> sqlx::Result<Option<ProblemInfo>> {
     let r = sqlx::query!(
         r#"SELECT p.number, p.title, p.difficulty AS "difficulty: DbDifficulty",
-                  p.pattern_id, pt.name AS pattern, p.slug
+                  p.pattern_id, pt.name AS pattern, p.slug, p.kind
            FROM problems p JOIN patterns pt ON pt.id = p.pattern_id
            WHERE p.number = $1"#,
         number
@@ -482,6 +563,7 @@ pub async fn get_problem(pool: &PgPool, number: i32) -> sqlx::Result<Option<Prob
         pattern_id: r.pattern_id,
         pattern: r.pattern,
         slug: r.slug,
+        kind: ProblemKind::parse(&r.kind).unwrap_or_default(),
     }))
 }
 
@@ -492,18 +574,21 @@ pub struct ProblemEdit {
     pub difficulty: Difficulty,
     pub pattern_id: i32,
     pub slug: Option<String>,
+    pub kind: ProblemKind,
 }
 
-/// `false`, если задачи нет.
+/// `false`, если задачи нет или её нельзя перевести в список (нет ни одной попытки).
 pub async fn update_problem(pool: &PgPool, number: i32, e: &ProblemEdit) -> sqlx::Result<bool> {
     let r = sqlx::query!(
-        "UPDATE problems SET title = $2, difficulty = $3, pattern_id = $4, slug = $5
-         WHERE number = $1",
+        "UPDATE problems SET title = $2, difficulty = $3, pattern_id = $4, slug = $5, kind = $6
+         WHERE number = $1
+           AND ($6 <> 'list' OR EXISTS (SELECT 1 FROM attempts WHERE problem = $1))",
         number,
         e.title,
         DbDifficulty::from(e.difficulty) as DbDifficulty,
         e.pattern_id,
-        e.slug
+        e.slug,
+        e.kind.as_str()
     )
     .execute(pool)
     .await?;
@@ -582,8 +667,34 @@ pub async fn create_problem_with_attempt(
     Ok(id)
 }
 
-/// Удаляет попытку; если у задачи не осталось попыток — удаляет и задачу
-/// (в той же транзакции). `false`, если попытки нет.
+/// Новая контрольная без попыток. Занятый номер — unique violation.
+pub async fn create_control(pool: &PgPool, p: &NewProblem) -> sqlx::Result<()> {
+    sqlx::query!(
+        "INSERT INTO problems (number, title, difficulty, pattern_id, kind)
+         VALUES ($1, $2, $3, $4, 'control')",
+        p.number,
+        p.title,
+        DbDifficulty::from(p.difficulty) as DbDifficulty,
+        p.pattern_id
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Удаляет контрольную вместе с попытками. `false`, если контрольной с таким номером нет.
+pub async fn delete_control(pool: &PgPool, number: i32) -> sqlx::Result<bool> {
+    let r = sqlx::query!(
+        "DELETE FROM problems WHERE number = $1 AND kind = 'control'",
+        number
+    )
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Удаляет попытку; если у задачи из списка не осталось попыток — удаляет и задачу
+/// (в той же транзакции). Контрольная остаётся и снова «ждёт». `false`, если попытки нет.
 pub async fn delete_attempt(pool: &PgPool, id: i64) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     let problem = sqlx::query_scalar!("DELETE FROM attempts WHERE id = $1 RETURNING problem", id)
@@ -593,7 +704,7 @@ pub async fn delete_attempt(pool: &PgPool, id: i64) -> sqlx::Result<bool> {
         return Ok(false);
     };
     sqlx::query!(
-        "DELETE FROM problems WHERE number = $1
+        "DELETE FROM problems WHERE number = $1 AND kind = 'list'
            AND NOT EXISTS (SELECT 1 FROM attempts WHERE problem = $1)",
         problem
     )
@@ -613,12 +724,13 @@ pub struct AttemptDetail {
     pub minutes: i32,
     pub help: Help,
     pub note: Option<String>,
+    pub kind: ProblemKind,
 }
 
 pub async fn get_attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<AttemptDetail>> {
     let r = sqlx::query!(
         r#"SELECT a.id, a.problem, p.title, a.solved_on, a.minutes,
-                  a.help AS "help: DbHelp", a.note
+                  a.help AS "help: DbHelp", a.note, p.kind
            FROM attempts a JOIN problems p ON p.number = a.problem
            WHERE a.id = $1"#,
         id
@@ -633,6 +745,7 @@ pub async fn get_attempt(pool: &PgPool, id: i64) -> sqlx::Result<Option<AttemptD
         minutes: r.minutes,
         help: r.help.into(),
         note: r.note,
+        kind: ProblemKind::parse(&r.kind).unwrap_or_default(),
     }))
 }
 
@@ -676,6 +789,7 @@ pub struct ProblemDump {
     /// Имя паттерна: файл переносим между базами.
     pub pattern: String,
     pub slug: Option<String>,
+    pub kind: String,
     pub created_at: String,
 }
 
@@ -745,7 +859,7 @@ impl From<&AppSettings> for SettingsDump {
 }
 
 /// Версия формата `/export.json`.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Всё содержимое БД для `/export.json`.
 #[derive(Debug, serde::Serialize)]
@@ -771,7 +885,7 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
     .await?;
     let problems = sqlx::query!(
         r#"SELECT p.number, p.title, p.difficulty AS "difficulty: DbDifficulty", p.pattern_id,
-                  pt.name AS pattern, p.slug, p.created_at::text AS "created_at!"
+                  pt.name AS pattern, p.slug, p.kind, p.created_at::text AS "created_at!"
            FROM problems p JOIN patterns pt ON pt.id = p.pattern_id ORDER BY p.number"#
     )
     .fetch_all(&mut *tx)
@@ -788,6 +902,7 @@ pub async fn load_dump(pool: &PgPool) -> sqlx::Result<Dump> {
         pattern_id: r.pattern_id,
         pattern: r.pattern,
         slug: r.slug,
+        kind: r.kind,
         created_at: r.created_at,
     })
     .collect();

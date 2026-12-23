@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Новая контрольная · DSA Tracker{% endblock %}
+{% block content %}
+<h1>Новая контрольная</h1>
+<p class="summary">Незнакомая задача топика не из списка. В ротацию не попадает.</p>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}{% if let Some(n) = existing %} · <a href="/problems/{{ n }}">Открыть карточку</a>{% endif %}</p>{% endif %}
+<form class="card newform" method="post" action="/controls">
+  <label>Номер
+    <input type="number" name="number" required min="1" step="1" inputmode="numeric" value="{{ form.number }}">
+  </label>
+  <label>Название
+    <input type="text" name="title" required maxlength="200" value="{{ form.title }}">
+  </label>
+  <label>Сложность
+    <select name="difficulty" required>
+      <option value="">—</option>
+      <option value="Easy"{% if form.diff_is("Easy") %} selected{% endif %}>Easy</option>
+      <option value="Medium"{% if form.diff_is("Medium") %} selected{% endif %}>Medium</option>
+      <option value="Hard"{% if form.diff_is("Hard") %} selected{% endif %}>Hard</option>
+    </select>
+  </label>
+  <label>Паттерн
+    <select name="pattern_id" required>
+      <option value="">—</option>
+      {% for p in patterns %}
+      <option value="{{ p.id }}"{% if form.pat_is(p.id) %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Сохранить</button>
+</form>
+<p><a href="/problems">← К задачам</a></p>
+{% endblock %}

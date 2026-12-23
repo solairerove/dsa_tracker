@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}#{{ number }} {{ title }} · DSA Tracker{% endblock %}
+{% block content %}
+<h1 class="problem-title">#{{ number }} {{ title }}</h1>
+<p class="summary">
+  <span class="control-mark">Контрольная</span>
+  <span class="diff-badge {{ difficulty_css }}">{{ letter }}</span> {{ pattern }}
+  {% if let Some(u) = &leetcode %}
+  · <a href="{{ u }}" target="_blank" rel="noopener">Открыть на LeetCode ↗</a>
+  {% endif %}
+</p>
+<dl class="card facts">
+  <div><dt>Первая попытка</dt><dd>
+    {% if let Some(r) = &result %}<span class="grade {{ r.css }}">{{ r.label }}</span> · {{ r.minutes }} мин · {{ result_date }}{% else %}ждёт{% endif %}
+  </dd></div>
+  <div><dt>Топик</dt><dd><span class="topic-chip {{ topic.css() }}">{{ topic.label() }}</span></dd></div>
+  <div><dt>Совет</dt><dd>{{ topic.advice() }}</dd></div>
+</dl>
+{% if let Some(n) = note %}
+<p class="card big-note">{{ n }}</p>
+{% endif %}
+
+<h2>Записать результат</h2>
+{% if result.is_some() %}<p class="hint">На оценку топика влияет только первая попытка</p>{% endif %}
+{% if let Some(e) = attempt_error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form class="card newform" method="post" action="/attempts">
+  <input type="hidden" name="problem" value="{{ number }}">
+  <input type="hidden" name="card" value="1">
+  <label>Минут до подхода
+    <input class="mins" type="number" name="minutes" required min="0" step="1" inputmode="numeric" value="{{ input.minutes }}">
+  </label>
+  <label>Заметка
+    <textarea name="note" rows="3" placeholder="триггер → инвариант → почему">{{ input.note }}</textarea>
+  </label>
+  <label>Дата
+    <input type="date" name="solved_on" value="{{ input.solved_on }}">
+  </label>
+  <div class="actions big">
+    <button type="submit" name="help" value="None" class="res clean">Увидел сам</button>
+    <button type="submit" name="help" value="Notes" class="res notes">С подсказкой</button>
+    <button type="submit" name="help" value="Solution" class="res reset">Не увидел</button>
+  </div>
+</form>
+
+<h2>Попытки ({{ attempts.len() }})</h2>
+<ol class="rows">
+  {% for a in attempts %}
+  <li class="row">
+    <div class="meta hist-meta">
+      <span>{{ a.date }}</span>
+      <span>{{ a.minutes }} мин</span>
+      <span class="grade {{ a.css }}">{{ a.label }}</span>
+      {% if a.retake %}<span>повторно</span>{% endif %}
+    </div>
+    {% if !a.note.is_empty() %}<p class="attempt-note">{{ a.note }}</p>{% endif %}
+    <div class="hist-actions"><a href="{{ a.edit_url }}">Изменить</a></div>
+  </li>
+  {% endfor %}
+</ol>
+
+{% include "_problem_form.html" %}
+<form class="delete-control" method="post" action="/problems/{{ number }}/delete" hx-post="/problems/{{ number }}/delete" hx-confirm="Удалить контрольную #{{ number }} вместе с попытками?">
+  <button type="submit" class="link danger">Удалить контрольную</button>
+</form>
+<p><a href="/problems">← К задачам</a></p>
+{% endblock %}

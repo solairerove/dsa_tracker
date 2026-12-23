@@ -5,9 +5,10 @@ use std::ops::Range;
 use time::Date;
 
 use crate::domain::mode::Mode;
-use crate::domain::schedule::{Difficulty, Grade, Help};
+use crate::domain::schedule::{Difficulty, Grade, Help, ScheduleSettings};
+use crate::domain::topic::{passed, result_css, result_label};
 use crate::problems::leetcode_url;
-use crate::repo::ProblemState;
+use crate::repo::{Control, ProblemKind, ProblemState};
 
 pub const PAGE_SIZE: usize = 50;
 
@@ -25,18 +26,46 @@ pub struct HistoryEntry {
     pub note: Option<String>,
     /// Режим, в котором записана попытка.
     pub mode: Mode,
-    /// Номер попытки внутри задачи, с 1.
-    pub attempt_no: usize,
+    /// Оценка той же функцией, что и в расписании; у контрольной Clean = засчитана.
     pub grade: Grade,
-    pub prev: i32,
-    pub interval: i32,
-    pub due: Date,
+    pub detail: Detail,
     /// Задача на LeetCode.
     pub url: Option<String>,
 }
 
-/// Все попытки по возрастанию `(solved_on, id)`.
-pub fn flatten(states: &[ProblemState]) -> Vec<HistoryEntry> {
+/// То, что есть только у одного типа задач.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detail {
+    List {
+        /// Номер попытки внутри задачи, с 1.
+        attempt_no: usize,
+        prev: i32,
+        interval: i32,
+        due: Date,
+    },
+    Control {
+        /// Не первая попытка: на топик не влияет.
+        retake: bool,
+        label: &'static str,
+        css: &'static str,
+    },
+}
+
+impl HistoryEntry {
+    pub fn kind(&self) -> ProblemKind {
+        match self.detail {
+            Detail::List { .. } => ProblemKind::List,
+            Detail::Control { .. } => ProblemKind::Control,
+        }
+    }
+}
+
+/// Все попытки по возрастанию `(solved_on, id)`. `limits` — лимиты времени для контрольных.
+pub fn flatten(
+    states: &[ProblemState],
+    controls: &[Control],
+    limits: &ScheduleSettings,
+) -> Vec<HistoryEntry> {
     let mut out: Vec<HistoryEntry> = states
         .iter()
         .flat_map(|p| {
@@ -55,15 +84,46 @@ pub fn flatten(states: &[ProblemState]) -> Vec<HistoryEntry> {
                     help: a.help,
                     note: a.note.clone(),
                     mode: a.mode,
-                    attempt_no: i + 1,
                     grade: s.grade,
-                    prev: s.prev,
-                    interval: s.interval,
-                    due: s.due,
+                    detail: Detail::List {
+                        attempt_no: i + 1,
+                        prev: s.prev,
+                        interval: s.interval,
+                        due: s.due,
+                    },
                     url: leetcode_url(p.slug.as_deref(), &p.title),
                 })
         })
         .collect();
+    out.extend(controls.iter().flat_map(|c| {
+        let limit = limits.limit(c.difficulty);
+        c.attempts
+            .iter()
+            .enumerate()
+            .map(move |(i, a)| HistoryEntry {
+                attempt_id: a.id,
+                date: a.solved_on,
+                number: c.number,
+                title: c.title.clone(),
+                difficulty: c.difficulty,
+                pattern: c.pattern.clone(),
+                minutes: a.minutes,
+                help: a.help,
+                note: a.note.clone(),
+                mode: a.mode,
+                grade: if passed(a.help, a.minutes, limit) {
+                    Grade::Clean
+                } else {
+                    Grade::Reset
+                },
+                detail: Detail::Control {
+                    retake: i > 0,
+                    label: result_label(a.help, a.minutes, limit),
+                    css: result_css(a.help, a.minutes, limit),
+                },
+                url: leetcode_url(c.slug.as_deref(), &c.title),
+            })
+    }));
     out.sort_by_key(|e| (e.date, e.attempt_id));
     out
 }
@@ -74,6 +134,7 @@ pub struct HistoryFilter {
     pub difficulty: Option<Difficulty>,
     pub grade: Option<Grade>,
     pub mode: Option<Mode>,
+    pub kind: Option<ProblemKind>,
     /// Границы включительно.
     pub from: Option<Date>,
     pub to: Option<Date>,
@@ -85,7 +146,11 @@ impl HistoryFilter {
     pub fn matches(&self, e: &HistoryEntry) -> bool {
         if self.pattern.as_ref().is_some_and(|p| *p != e.pattern)
             || self.difficulty.is_some_and(|d| d != e.difficulty)
-            || self.grade.is_some_and(|g| g != e.grade)
+            // Clean/Reset — оценки ротации: у контрольных свои подписи.
+            || self
+                .grade
+                .is_some_and(|g| g != e.grade || e.kind().is_control())
+            || self.kind.is_some_and(|k| k != e.kind())
             || self.mode.is_some_and(|m| m != e.mode)
             || self.from.is_some_and(|d| e.date < d)
             || self.to.is_some_and(|d| e.date > d)
@@ -172,11 +237,13 @@ mod tests {
             help: Help::None,
             note: None,
             mode: Mode::Learn,
-            attempt_no: 1,
             grade: g,
-            prev: 0,
-            interval: 3,
-            due: d,
+            detail: Detail::List {
+                attempt_no: 1,
+                prev: 0,
+                interval: 3,
+                due: d,
+            },
             url: None,
         }
     }

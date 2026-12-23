@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.number, p.title, p.slug, p.difficulty AS \"difficulty: DbDifficulty\",\n                  pt.name AS pattern\n           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id\n           WHERE p.kind = 'control'\n           ORDER BY p.number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "number",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "difficulty: DbDifficulty",
+        "type_info": {
+          "Custom": {
+            "name": "difficulty",
+            "kind": {
+              "Enum": [
+                "Easy",
+                "Medium",
+                "Hard"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "difficulty"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "pattern",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "patterns",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "7d39235af30058a097d4746de6322dbf86a0088d7444fcc3359f0d821aaa81f9"
+}

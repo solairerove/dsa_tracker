@@ -337,3 +337,65 @@ async fn migration_updates_only_old_defaults(pool: PgPool) {
         (90, 5, 3)
     );
 }
+
+/// Файл с одной задачей #1; `extra` — дополнительные ключи задачи.
+fn one_problem(version: u32, extra: &str, attempts: &str) -> String {
+    format!(
+        r#"{{"format_version":{version},"patterns":[{{"id":1,"name":"A"}}],
+            "problems":[{{"number":1,"title":"T","difficulty":"Easy","pattern_id":1{extra}}}],
+            "attempts":[{attempts}]}}"#
+    )
+}
+
+const ATTEMPT: &str = r#"{"problem":1,"solved_on":"2026-08-03","minutes":1,"help":"None"}"#;
+
+async fn kind(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT kind FROM problems WHERE number = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+#[ignore = "needs Postgres"]
+async fn missing_kind_keeps_existing_one(pool: PgPool) {
+    init(&pool).await;
+    let waiting = parse(&one_problem(3, r#","kind":"control""#, ""));
+    apply_import(&pool, &waiting, false).await.unwrap();
+    assert_eq!(kind(&pool).await, "control");
+    // Файл версии 2 про тип не знает: ни без попыток, ни с ними он его не сбрасывает.
+    for attempts in ["", ATTEMPT] {
+        let old = parse(&one_problem(2, "", attempts));
+        apply_import(&pool, &old, false).await.unwrap();
+        assert_eq!(kind(&pool).await, "control");
+    }
+    // Явный тип берётся из файла.
+    let explicit = parse(&one_problem(3, r#","kind":"list""#, ""));
+    apply_import(&pool, &explicit, false).await.unwrap();
+    assert_eq!(kind(&pool).await, "list");
+}
+
+#[sqlx::test]
+#[ignore = "needs Postgres"]
+async fn list_problem_without_attempts_is_rejected(pool: PgPool) {
+    init(&pool).await;
+    for extra in ["", r#","kind":"list""#] {
+        let data = parse(&one_problem(3, extra, ""));
+        for result in [
+            plan_import(&pool, &data, false).await,
+            apply_import(&pool, &data, false).await,
+        ] {
+            let Err(PlanError::Invalid(errors)) = result else {
+                panic!("{result:?}");
+            };
+            assert!(errors[0].contains("задача #1"), "{errors:?}");
+        }
+    }
+    assert_eq!(count(&pool, "problems").await, 0);
+}
+
+#[test]
+fn unknown_kind_is_an_error() {
+    let e = parse_json(one_problem(3, r#","kind":"exam""#, ATTEMPT).as_bytes()).unwrap_err();
+    assert!(e[0].contains("неизвестный тип"), "{e:?}");
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.number, p.title, p.slug, p.difficulty AS \"difficulty: DbDifficulty\",\n                  pt.name AS pattern\n           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id\n           ORDER BY p.number",
+  "query": "SELECT p.number, p.title, p.slug, p.difficulty AS \"difficulty: DbDifficulty\",\n                  pt.name AS pattern\n           FROM problems p JOIN patterns pt ON pt.id = p.pattern_id\n           WHERE p.kind = 'list'\n           ORDER BY p.number",
   "describe": {
     "columns": [
       {
@@ -81,5 +81,5 @@
       false
     ]
   },
-  "hash": "c37c725578f8eaa38ddb328109ce75bec7994303df692b06b09a7e76fd5f737d"
+  "hash": "6f192a9832e86d465aceffc34ecfe40f6359d5999c8d441b5a09cc721a057b57"
 }

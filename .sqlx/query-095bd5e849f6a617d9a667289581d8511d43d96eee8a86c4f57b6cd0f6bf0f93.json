@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO problems (number, title, difficulty, pattern_id, slug, kind)\n               VALUES ($1, $2, $3, (SELECT id FROM patterns WHERE name = $4), $5,\n                       COALESCE($6, 'list'))\n               ON CONFLICT (number) DO UPDATE\n               SET title = EXCLUDED.title, difficulty = EXCLUDED.difficulty,\n                   pattern_id = EXCLUDED.pattern_id, slug = EXCLUDED.slug,\n                   kind = COALESCE($6, problems.kind)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        {
+          "Custom": {
+            "name": "difficulty",
+            "kind": {
+              "Enum": [
+                "Easy",
+                "Medium",
+                "Hard"
+              ]
+            }
+          }
+        },
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "095bd5e849f6a617d9a667289581d8511d43d96eee8a86c4f57b6cd0f6bf0f93"
+}

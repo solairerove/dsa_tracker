@@ -278,7 +278,7 @@ button.link { color: var(--accent); }
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
 .filters label { display: grid; gap: .2rem; font-size: .85rem; color: var(--muted); min-width: 0; }
 .filters input, .filters select { width: 100%; min-width: 0; }
-.filters label:nth-child(4) { grid-column: 1 / -1; }
+.filters label.wide { grid-column: 1 / -1; }
 .filter-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 1rem; }
 .row .hist-meta { justify-content: flex-start; column-gap: .6rem; font-size: .9rem; color: var(--muted); }
 .hist-note { margin-top: .4rem; }
@@ -290,7 +290,7 @@ button.link.danger { color: var(--danger); padding: 0; }
 .pager { display: flex; justify-content: space-between; margin-bottom: 1rem; }
 @media (min-width: 640px) {
   .filters { grid-template-columns: repeat(3, 1fr); }
-  .filters label:nth-child(4) { grid-column: auto; }
+  .filters label.wide { grid-column: auto; }
 }
 
 /* Название задачи — ссылка на карточку. */
@@ -308,6 +308,20 @@ a.title { color: inherit; text-decoration: underline; text-decoration-color: var
 .group .row .meta { justify-content: flex-start; }
 .facts dd .track { justify-content: flex-end; }
 .group .row .meta .due { margin-left: auto; }
+
+/* Состояние топика — подсказка: спокойный чип. */
+.topic-chip { display: inline-block; font-size: .75rem; font-weight: 700; border-radius: .3rem; padding: .05rem .35rem; white-space: nowrap; }
+.topic-chip.holds { color: #1b6b38; background: #e1f2e6; }
+.topic-chip.shaky { color: #7a5600; background: #fcefc7; }
+.topic-chip.fails { color: #a61b1b; background: #fbe3e3; }
+.topic-chip.neutral { color: #55555a; background: #e8e8ec; }
+.group-name { margin-right: .4rem; }
+.nowrap { white-space: nowrap; }
+h3.sub { font-size: .9rem; color: var(--muted); margin: .6rem 0 .4rem; }
+.advice { margin: 0 0 .5rem; font-size: .85rem; color: var(--muted); }
+.control-mark { font-size: .75rem; font-weight: 700; border-radius: .3rem; padding: .05rem .35rem; border: 1px solid var(--border); color: var(--muted); }
+.delete-control { margin: 0 0 1rem; }
+h2 + .hint { margin-bottom: .5rem; }
 
 /* --- Карточка задачи --- */
 .problem-title { overflow-wrap: anywhere; }

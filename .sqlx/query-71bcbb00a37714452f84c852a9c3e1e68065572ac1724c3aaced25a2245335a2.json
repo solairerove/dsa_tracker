@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, a.problem, p.title, a.solved_on, a.minutes,\n                  a.help AS \"help: DbHelp\", a.note\n           FROM attempts a JOIN problems p ON p.number = a.problem\n           WHERE a.id = $1",
+  "query": "SELECT a.id, a.problem, a.solved_on, a.minutes, a.help AS \"help: DbHelp\", a.note, a.mode\n           FROM attempts a JOIN problems p ON p.number = a.problem\n           WHERE p.kind = $1\n           ORDER BY a.problem, a.solved_on, a.id",
   "describe": {
     "columns": [
       {
@@ -27,17 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "title",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "problems",
-            "name": "title"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "solved_on",
         "type_info": "Date",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "minutes",
         "type_info": "Int4",
         "origin": {
@@ -59,7 +48,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "help: DbHelp",
         "type_info": {
           "Custom": {
@@ -81,7 +70,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 5,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -90,11 +79,22 @@
             "name": "note"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempts",
+            "name": "mode"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
@@ -103,9 +103,9 @@
       false,
       false,
       false,
-      false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "e3e8afe87c4189f433174f86ececa8e674a13404f0de9657aa1f7d4dd0935f66"
+  "hash": "71bcbb00a37714452f84c852a9c3e1e68065572ac1724c3aaced25a2245335a2"
 }

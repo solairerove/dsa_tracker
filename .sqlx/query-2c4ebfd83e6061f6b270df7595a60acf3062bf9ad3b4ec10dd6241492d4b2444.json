@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM problems WHERE number = $1 AND kind = 'control'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c4ebfd83e6061f6b270df7595a60acf3062bf9ad3b4ec10dd6241492d4b2444"
+}

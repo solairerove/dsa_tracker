@@ -63,7 +63,7 @@ async fn export_import_roundtrip_into_empty_db(pool: PgPool) {
 
     let first = export(&pool).await;
     let before = content(&pool).await;
-    assert_eq!(before["format_version"], 2);
+    assert_eq!(before["format_version"], 3);
 
     // Пустая БД: ни паттернов, ни задач, ни попыток; настройки сброшены.
     sqlx::query("TRUNCATE attempts, problems, patterns RESTART IDENTITY CASCADE")
@@ -113,4 +113,48 @@ async fn reimporting_export_keeps_export_identical(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(content(&pool).await, first);
+}
+
+#[sqlx::test]
+#[ignore = "needs Postgres"]
+async fn controls_survive_roundtrip(pool: PgPool) {
+    init(&pool).await;
+    apply_import(&pool, &common::fixture(), false)
+        .await
+        .unwrap();
+    // Ждущая контрольная и контрольная с попыткой.
+    sqlx::query(
+        "INSERT INTO problems (number, title, difficulty, pattern_id, kind)
+         SELECT n, 'C' || n, 'Easy', (SELECT min(id) FROM patterns), 'control'
+         FROM unnest(ARRAY[9001, 9002]) AS n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO attempts (problem, solved_on, minutes, help)
+         VALUES (9002, '2026-11-01', 5, 'None')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bytes = export(&pool).await;
+    let before = content(&pool).await;
+
+    sqlx::query("TRUNCATE attempts, problems, patterns RESTART IDENTITY CASCADE")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let data = parse_json(&bytes).unwrap();
+    apply_import(&pool, &data, false).await.unwrap();
+    assert_eq!(content(&pool).await, before);
+    let kinds: Vec<(i32, String)> =
+        sqlx::query_as("SELECT number, kind FROM problems WHERE kind = 'control' ORDER BY number")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kinds, [(9001, "control".into()), (9002, "control".into())]);
+
+    let again = apply_import(&pool, &data, false).await.unwrap();
+    assert_eq!((again.new_problems, again.new_attempts), (0, 0));
 }

@@ -5,8 +5,9 @@ use time::Date;
 use crate::domain::mode::{Mode, effective_params};
 use crate::domain::schedule::{Difficulty, Grade, Status, status};
 use crate::domain::success::Track;
+use crate::domain::topic::{passed, result_label};
 use crate::problems::leetcode_url;
-use crate::repo::{AppSettings, AttemptRow, ProblemState};
+use crate::repo::{AppSettings, AttemptRow, Control, ProblemState};
 
 /// Задача в очереди повторов или в блоке «Скоро».
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub struct DoneItem {
     pub grades: Vec<Grade>,
     pub grade: Grade,
     pub interval: i32,
+    /// Контрольная: подпись результата. Полосок и интервала у неё нет.
+    pub control: Option<&'static str>,
     pub url: Option<String>,
 }
 
@@ -241,6 +244,7 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
                     grades: grades.clone(),
                     grade: step.grade,
                     interval: step.interval,
+                    control: None,
                     url: url.clone(),
                 });
             }
@@ -305,6 +309,39 @@ pub fn build_today(states: &[ProblemState], today: Date, settings: &AppSettings)
             goal_total: settings.goal_total,
         },
     }
+}
+
+/// Добавляет в «Сделано сегодня» сегодняшние попытки контрольных. Очередь и счётчики
+/// контрольные не видят.
+pub fn add_done_controls(
+    view: &mut TodayView,
+    controls: &[Control],
+    today: Date,
+    settings: &AppSettings,
+) {
+    let limits = effective_params(settings).schedule;
+    for c in controls {
+        let limit = limits.limit(c.difficulty);
+        for a in c.attempts.iter().filter(|a| a.solved_on == today) {
+            view.done.push(DoneItem {
+                attempt_id: a.id,
+                number: c.number,
+                title: c.title.clone(),
+                difficulty: c.difficulty,
+                pattern: c.pattern.clone(),
+                grades: Vec::new(),
+                grade: if passed(a.help, a.minutes, limit) {
+                    Grade::Clean
+                } else {
+                    Grade::Reset
+                },
+                interval: 0,
+                control: Some(result_label(a.help, a.minutes, limit)),
+                url: leetcode_url(c.slug.as_deref(), &c.title),
+            });
+        }
+    }
+    view.done.sort_by_key(|d| std::cmp::Reverse(d.attempt_id));
 }
 
 #[cfg(test)]

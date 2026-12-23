@@ -95,7 +95,7 @@ def first_problem(page, base: str) -> str | None:
     return links.first.get_attribute("href").rsplit("/", 1)[1] if links.count() else None
 
 
-def shoot(engine: str, context, base: str, problem: str | None) -> list[str]:
+def shoot(engine: str, context, base: str, problem: str | None, controls: list[str]) -> list[str]:
     page = context.new_page()
     problem = problem or first_problem(page, base)
     pages = [
@@ -109,6 +109,9 @@ def shoot(engine: str, context, base: str, problem: str | None) -> list[str]:
         ("problem", f"/problems/{problem}" if problem else None, None),
         ("settings", "/settings", None),
     ]
+    if controls:
+        pages.append(("history-controls", "/history?kind=control", None))
+        pages.extend((f"control-{n}", f"/problems/{n}", None) for n in controls)
     overflows = []
     for name, path, action in pages:
         if path is None:
@@ -137,6 +140,8 @@ def main() -> None:
     parser.add_argument("--base", default="http://localhost:8080")
     parser.add_argument("--problem", help="номер задачи для карточки (по умолчанию первая в списке)")
     parser.add_argument("--width", type=int, help="ширина экрана для обоих движков, px")
+    parser.add_argument("--control", action="append", default=[],
+                        help="номер контрольной: снять её карточку и историю контрольных")
     args = parser.parse_args()
     password = app_password()
     OUT.mkdir(exist_ok=True)
@@ -159,7 +164,7 @@ def main() -> None:
             browser = browser_type.launch()
             context = browser.new_context(**options)
             log_in(context, args.base, password)
-            overflows += shoot(engine, context, args.base, args.problem)
+            overflows += shoot(engine, context, args.base, args.problem, args.control)
             browser.close()
 
     if overflows:

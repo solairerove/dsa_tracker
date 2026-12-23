@@ -84,9 +84,14 @@
       <li class="row done">
         {% include "_head.html" %}
         <div class="meta">
+          {% if let Some(label) = item.control %}
+          <span class="control-mark">контрольная</span>
+          <span class="grade {{ item.css() }}">{{ label }}</span>
+          {% else %}
           {% let t = item.track() %}{% include "_track.html" %}
           <span class="grade {{ item.css() }}">{{ item.grade_name() }}</span>
           <span class="due">повтор через {{ item.interval }} дн</span>
+          {% endif %}
           <form method="post" action="/attempts/{{ item.attempt_id }}/delete" hx-post="/attempts/{{ item.attempt_id }}/delete" hx-target="#queue" hx-swap="outerHTML">
             <button type="submit" class="link">Отменить</button>
           </form>

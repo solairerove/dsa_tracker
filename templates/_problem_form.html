@@ -1,0 +1,37 @@
+<h2>Задача</h2>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form class="card newform" method="post" action="/problems/{{ number }}">
+  <label>Название
+    <input type="text" name="title" required maxlength="200" value="{{ form.title }}">
+  </label>
+  <label>Сложность
+    <select name="difficulty" required>
+      <option value="Easy"{% if form.diff_is("Easy") %} selected{% endif %}>Easy</option>
+      <option value="Medium"{% if form.diff_is("Medium") %} selected{% endif %}>Medium</option>
+      <option value="Hard"{% if form.diff_is("Hard") %} selected{% endif %}>Hard</option>
+    </select>
+  </label>
+  <p class="hint">Смена сложности меняет лимит времени и пересчитывает оценки всех попыток.</p>
+  <label>Паттерн
+    <select name="pattern_id" required>
+      {% for p in patterns %}
+      <option value="{{ p.id }}"{% if form.pat_is(p.id) %} selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Тип
+    <select name="kind">
+      <option value="list"{% if form.kind_is("list") %} selected{% endif %}>список</option>
+      <option value="control"{% if form.kind_is("control") %} selected{% endif %}>контрольная</option>
+    </select>
+  </label>
+  {% if is_control %}
+  <p class="hint">В списке задача попадает в ротацию и в цель, перестаёт влиять на состояние топика</p>
+  {% else %}
+  <p class="hint">Контрольная уходит из ротации и из цели. На состояние топика повлияет её самая первая попытка</p>
+  {% endif %}
+  <label>Slug (пусто — из названия)
+    <input type="text" name="slug" maxlength="200" autocapitalize="none" autocorrect="off" spellcheck="false" value="{{ form.slug }}" placeholder="{{ auto_slug }}">
+  </label>
+  <button type="submit">Сохранить</button>
+</form>

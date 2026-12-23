@@ -33,7 +33,14 @@
       <option value="sprint"{% if q.is_mode("sprint") %} selected{% endif %}>Подготовка</option>
     </select>
   </label>
-  <label>Поиск
+  <label>Тип
+    <select name="kind">
+      <option value="">Все</option>
+      <option value="list"{% if q.is_kind("list") %} selected{% endif %}>Список</option>
+      <option value="control"{% if q.is_kind("control") %} selected{% endif %}>Контрольные</option>
+    </select>
+  </label>
+  <label class="wide">Поиск
     <input type="search" name="q" value="{{ q.q }}" placeholder="Номер или название">
   </label>
   <label>С
@@ -65,12 +72,13 @@
     <div class="meta hist-meta">
       <span>{{ r.date }}</span>
       <span>{{ r.minutes }} мин</span>
-      <span>{{ r.help }}</span>
+      {% if r.interval.is_none() %}<span class="mode-mark" title="Контрольная">К</span>{% else %}<span>{{ r.help }}</span>{% endif %}
       {% if r.sprint %}<span class="mode-mark" title="Записано в режиме «Подготовка»">П</span>{% endif %}
       <span class="grade {{ r.grade_css }}">{{ r.grade }}</span>
-      <span>→ {{ r.interval }} дн</span>
+      {% if let Some(i) = r.interval %}<span>→ {{ i }} дн</span>{% endif %}
+      {% if r.retake %}<span>повторно</span>{% endif %}
     </div>
-    <div class="meta">{% let t = &r.track %}{% include "_track.html" %}</div>
+    {% if let Some(t) = &r.track %}<div class="meta">{% include "_track.html" %}</div>{% endif %}
     {% if !r.note.is_empty() %}
     <details class="hist-note">
       <summary>{{ r.note_short }}</summary>

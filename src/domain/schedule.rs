@@ -93,8 +93,8 @@ fn round_days(x: f64) -> i32 {
 }
 
 /// Не уложился в лимит (без подсказок) = провал, как и любая подсказка.
-fn grade(a: &AttemptInput, limit: i32) -> Grade {
-    if a.help == Help::None && a.minutes <= limit {
+pub(crate) fn grade(help: Help, minutes: i32, limit: i32) -> Grade {
+    if help == Help::None && minutes <= limit {
         Grade::Clean
     } else {
         Grade::Reset
@@ -140,7 +140,7 @@ pub fn schedule(
     attempts
         .iter()
         .map(|a| {
-            let grade = grade(a, limit);
+            let grade = grade(a.help, a.minutes, limit);
             let interval = next_interval(grade, a.help, difficulty, prev, settings);
             let step = Step {
                 grade,
@@ -707,7 +707,7 @@ mod tests {
                                 for prev in 0..=max_i {
                                     for &m in &minutes {
                                         for &h in &helps {
-                                            let g = grade(&attempts(&[(m, h)])[0], st.limit(d));
+                                            let g = grade(h, m, st.limit(d));
                                             let got = next_interval(g, h, d, prev, &st);
                                             assert!(
                                                 (lo..=hi).contains(&got),
@@ -739,7 +739,7 @@ mod tests {
                 for prev in 0..=st.max_interval {
                     for m in [0, 15, 16, 25, 26, 30, 31, 999] {
                         for h in [Help::None, Help::Notes, Help::Solution] {
-                            let g = grade(&attempts(&[(m, h)])[0], st.limit(d));
+                            let g = grade(h, m, st.limit(d));
                             let got = next_interval(g, h, d, prev, &st);
                             assert!(
                                 (lo..=st.max_interval).contains(&got),

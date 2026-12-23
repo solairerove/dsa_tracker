@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, problem, solved_on, minutes, help AS \"help: DbHelp\", note, mode\n           FROM attempts ORDER BY problem, solved_on, id",
+  "query": "SELECT a.id, a.problem, p.title, a.solved_on, a.minutes,\n                  a.help AS \"help: DbHelp\", a.note, p.kind\n           FROM attempts a JOIN problems p ON p.number = a.problem\n           WHERE a.id = $1",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "problems",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "solved_on",
         "type_info": "Date",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "minutes",
         "type_info": "Int4",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "help: DbHelp",
         "type_info": {
           "Custom": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "note",
         "type_info": "Text",
         "origin": {
@@ -81,21 +92,24 @@
         }
       },
       {
-        "ordinal": 6,
-        "name": "mode",
+        "ordinal": 7,
+        "name": "kind",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "attempts",
-            "name": "mode"
+            "table": "problems",
+            "name": "kind"
           }
         }
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Int8"
+      ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -105,5 +119,5 @@
       false
     ]
   },
-  "hash": "aa6116bcfaf8127bf95449bc3cdabd5ed7b80f3157ba74923997dfb6685f09e5"
+  "hash": "46801e409a9919c47069a0e7fb3c757075524e4cd14e25fcb8f316bf05c54bf7"
 }

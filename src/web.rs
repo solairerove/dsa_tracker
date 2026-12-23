@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod control_pages;
+#[cfg(test)]
+mod control_tests;
 mod problem_pages;
 mod settings_pages;
 
@@ -22,16 +25,18 @@ use dsa_tracker::domain::clock::today_in;
 use dsa_tracker::domain::mode::{Mode, effective_params, effective_params_for};
 use dsa_tracker::domain::names::{help_name, parse_difficulty, parse_grade};
 use dsa_tracker::domain::queue::{
-    TodayView, build_today, difficulty_css, difficulty_letter, grade_css, grade_name,
+    TodayView, add_done_controls, build_today, difficulty_css, difficulty_letter, grade_css,
+    grade_name,
 };
 use dsa_tracker::domain::schedule::{Difficulty, Grade, Help, ScheduleSettings};
 use dsa_tracker::domain::success::Track;
 use dsa_tracker::export;
-use dsa_tracker::history::{self, HistoryEntry, HistoryFilter, PAGE_SIZE};
+use dsa_tracker::history::{self, Detail, HistoryEntry, HistoryFilter, PAGE_SIZE};
 use dsa_tracker::import::{self, ImportPlan, PlanError};
+use dsa_tracker::problems::topics_summary;
 use dsa_tracker::repo::{
-    self, AppSettings, AttemptEdit, NewAttempt, NewProblem, PatternRow, ProblemState,
-    load_problem_states, load_settings,
+    self, AppSettings, AttemptEdit, Control, NewAttempt, NewProblem, PatternRow, ProblemKind,
+    ProblemState, load_controls, load_problem_states, load_settings,
 };
 use time::Date;
 use time::macros::format_description;
@@ -102,6 +107,9 @@ pub fn router(state: AppState) -> Router {
             "/problems/{n}",
             get(problem_pages::card).post(problem_pages::update),
         )
+        .route("/problems/{n}/delete", post(control_pages::delete))
+        .route("/controls", post(control_pages::create))
+        .route("/controls/new", get(control_pages::new_form))
         .route(
             "/settings",
             get(settings_pages::show).post(settings_pages::save),
@@ -172,7 +180,12 @@ struct ModeSwitch {
 }
 
 /// Чип и подтверждение: сколько задач будет к повтору при другом режиме.
-fn mode_switch(states: &[ProblemState], today: Date, settings: &AppSettings) -> ModeSwitch {
+fn mode_switch(
+    states: &[ProblemState],
+    controls: &[Control],
+    today: Date,
+    settings: &AppSettings,
+) -> ModeSwitch {
     let now = build_today(states, today, settings).counters.remaining();
     let target = settings.mode.other();
     let other = AppSettings {
@@ -183,13 +196,20 @@ fn mode_switch(states: &[ProblemState], today: Date, settings: &AppSettings) -> 
     let after = build_today(&rescheduled, today, &other)
         .counters
         .remaining();
+    let mut confirm = format!(
+        "Переключить на {}? К повтору станет {after} задач (сейчас {now})",
+        target.title_acc()
+    );
+    // Перед спринтом полезно знать, какие топики не держатся.
+    if target.is_sprint() {
+        let limits = effective_params(settings).schedule;
+        confirm.push_str(". ");
+        confirm.push_str(&topics_summary(states, controls, &limits));
+    }
     ModeSwitch {
         current: settings.mode.title(),
         target: target.as_str(),
-        confirm: format!(
-            "Переключить на {}? К повтору станет {after} задач (сейчас {now})",
-            target.title_acc()
-        ),
+        confirm,
     }
 }
 
@@ -219,6 +239,8 @@ struct AttemptForm {
     title: String,
     difficulty: String,
     pattern_id: String,
+    /// Непусто — форма с карточки контрольной: ошибки показываем там же.
+    card: String,
 }
 
 impl AttemptForm {
@@ -240,6 +262,8 @@ struct AttemptNewPage {
     error: Option<String>,
     /// Заметка подставлена сервером: скрипт может заменить её при смене номера.
     auto_note: bool,
+    /// Номер принадлежит контрольной: свои подсказка и подписи кнопок.
+    control: bool,
 }
 
 /// Ошибка обработчика: понятная пользователю или внутренняя (500).
@@ -320,10 +344,13 @@ async fn queue_ctx(
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
     let states = load_problem_states(&state.pool, &settings).await?;
+    let controls = load_controls(&state.pool).await?;
     let toast = toast(&states, &effective_params(&settings).schedule);
+    let mut view = build_today(&states, today, &settings);
+    add_done_controls(&mut view, &controls, today, &settings);
     Ok(QueueCtx {
-        switch: mode_switch(&states, today, &settings),
-        view: build_today(&states, today, &settings),
+        switch: mode_switch(&states, &controls, today, &settings),
+        view,
         today: today.to_string(),
         toast,
         oob,
@@ -447,8 +474,15 @@ fn parse_new_problem(
     })
 }
 
-/// Проверяет форму и записывает попытку (и новую задачу, если её нет). Возвращает id попытки.
-async fn save_attempt(state: &AppState, form: &AttemptForm) -> Result<i64, Fail> {
+/// Записанная попытка.
+struct Saved {
+    id: i64,
+    number: i32,
+    control: bool,
+}
+
+/// Проверяет форму и записывает попытку (и новую задачу, если её нет).
+async fn save_attempt(state: &AppState, form: &AttemptForm) -> Result<Saved, Fail> {
     let settings = load_settings(&state.pool).await?;
     let today = state.today(&settings)?;
     let p = parse_attempt(form, today).map_err(Fail::Invalid)?;
@@ -460,13 +494,21 @@ async fn save_attempt(state: &AppState, form: &AttemptForm) -> Result<i64, Fail>
         note: p.note,
         mode: settings.mode,
     };
-    if repo::get_problem(&state.pool, p.number).await?.is_some() {
-        return Ok(repo::insert_attempt(&state.pool, &attempt).await?);
+    if let Some(existing) = repo::get_problem(&state.pool, p.number).await? {
+        return Ok(Saved {
+            id: repo::insert_attempt(&state.pool, &attempt).await?,
+            number: p.number,
+            control: existing.kind.is_control(),
+        });
     }
     let patterns = repo::list_patterns(&state.pool).await?;
     let problem = parse_new_problem(form, p.number, &patterns).map_err(Fail::Invalid)?;
     match repo::create_problem_with_attempt(&state.pool, &problem, &attempt).await {
-        Ok(id) => Ok(id),
+        Ok(id) => Ok(Saved {
+            id,
+            number: p.number,
+            control: false,
+        }),
         // Гонка: задачу успели создать между проверкой и вставкой.
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(Fail::Invalid(
             "Задача с таким номером уже существует, повторите отправку".into(),
@@ -501,7 +543,15 @@ async fn render_new_form(
         Ok(p) => p,
         Err(e) => return internal(&e.to_string()),
     };
+    let control = match form.problem.trim().parse::<i32>() {
+        Ok(n) => match repo::get_problem(&state.pool, n).await {
+            Ok(p) => p.is_some_and(|p| p.kind.is_control()),
+            Err(e) => return internal(&e.to_string()),
+        },
+        Err(_) => false,
+    };
     let mut resp = render(AttemptNewPage {
+        control,
         active: "today",
         patterns,
         form,
@@ -529,7 +579,10 @@ async fn prefilled_form(state: &AppState, number: &str) -> sqlx::Result<AttemptF
         form.title = p.title;
         form.difficulty = difficulty_name(p.difficulty).to_owned();
         form.pattern_id = p.pattern_id.to_string();
-        form.note = repo::last_note(&state.pool, n).await?.unwrap_or_default();
+        // Заметка прежней попытки подсказала бы решение контрольной.
+        if !p.kind.is_control() {
+            form.note = repo::last_note(&state.pool, n).await?.unwrap_or_default();
+        }
     }
     Ok(form)
 }
@@ -553,14 +606,26 @@ async fn post_attempt(
 ) -> Response {
     let htmx = is_htmx(&headers);
     match save_attempt(&state, &form).await {
-        Ok(id) if htmx => {
+        // Контрольной в очереди нет: возвращаемся на её карточку.
+        Ok(s) if s.control => {
+            let url = format!("/problems/{}", s.number);
+            if htmx {
+                ([("hx-redirect", url)], StatusCode::OK).into_response()
+            } else {
+                Redirect::to(&url).into_response()
+            }
+        }
+        Ok(Saved { id, .. }) if htmx => {
             let ctx = queue_ctx(&state, true, |states, sch| saved_toast(states, sch, id)).await;
             match ctx {
                 Ok(q) => render(QueueFragment { q }),
                 Err(Fail::Invalid(m) | Fail::Internal(m)) => internal(&m),
             }
         }
-        Ok(id) => Redirect::to(&format!("/?saved={id}")).into_response(),
+        Ok(Saved { id, .. }) => Redirect::to(&format!("/?saved={id}")).into_response(),
+        Err(Fail::Invalid(msg)) if !form.card.is_empty() => {
+            card_attempt_error(&state, form, msg).await
+        }
         Err(Fail::Invalid(msg)) if htmx => htmx_queue(&state, message(msg, true)).await,
         Err(Fail::Invalid(msg)) => {
             render_new_form(
@@ -574,6 +639,39 @@ async fn post_attempt(
         }
         Err(Fail::Internal(m)) => internal(&m),
     }
+}
+
+/// Ошибка формы на карточке контрольной: та же карточка с введённым. Если контрольной
+/// уже нет (удалили или перевели в список) — обычная форма «+».
+async fn card_attempt_error(state: &AppState, form: AttemptForm, msg: String) -> Response {
+    let number = form.problem.trim().parse::<i32>().ok();
+    let info = match number {
+        Some(n) => match repo::get_problem(&state.pool, n).await {
+            Ok(p) => p.filter(|p| p.kind.is_control()),
+            Err(e) => return internal(&e.to_string()),
+        },
+        None => None,
+    };
+    let Some(info) = info else {
+        return render_new_form(
+            state,
+            form,
+            Some(msg),
+            false,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    };
+    let cs = control_pages::CardState {
+        input: control_pages::CardInput {
+            minutes: form.minutes,
+            note: form.note,
+            solved_on: form.solved_on,
+        },
+        attempt_error: Some(msg),
+        ..Default::default()
+    };
+    control_pages::card(state, info, cs).await
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -620,6 +718,7 @@ struct ApiProblem {
     pattern_id: i32,
     pattern: String,
     last_note: Option<String>,
+    kind: &'static str,
 }
 
 async fn api_problem(State(state): State<AppState>, Path(n): Path<i32>) -> Response {
@@ -629,7 +728,8 @@ async fn api_problem(State(state): State<AppState>, Path(n): Path<i32>) -> Respo
     };
     match repo::get_problem(&state.pool, n).await {
         Ok(Some(p)) => Json(ApiProblem {
-            last_note: note,
+            last_note: note.filter(|_| !p.kind.is_control()),
+            kind: p.kind.as_str(),
             number: p.number,
             title: p.title,
             difficulty: difficulty_name(p.difficulty),
@@ -654,6 +754,8 @@ struct HistoryQuery {
     grade: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     mode: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    kind: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     from: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -692,6 +794,7 @@ impl HistoryQuery {
             difficulty,
             grade,
             mode: Mode::parse(&self.mode),
+            kind: ProblemKind::parse(&self.kind),
             from,
             to,
             q: self.q.clone(),
@@ -724,6 +827,9 @@ impl HistoryQuery {
     }
     fn is_mode(&self, v: &str) -> bool {
         self.mode == v
+    }
+    fn is_kind(&self, v: &str) -> bool {
+        self.kind == v
     }
     fn is_pattern(&self, v: &str) -> bool {
         self.pattern == v
@@ -766,7 +872,8 @@ struct HistRow {
     url: Option<String>,
     letter: &'static str,
     difficulty_css: &'static str,
-    track: Track,
+    /// У контрольной полосок нет.
+    track: Option<Track>,
     pattern: String,
     minutes: i32,
     help: &'static str,
@@ -774,7 +881,10 @@ struct HistRow {
     grade_css: &'static str,
     /// Попытка записана в режиме «Подготовка».
     sprint: bool,
-    interval: i32,
+    /// `None` у контрольной.
+    interval: Option<i32>,
+    /// Перерешивание контрольной.
+    retake: bool,
     note: String,
     note_short: String,
     edit_url: String,
@@ -786,9 +896,27 @@ impl HistRow {
     fn new(e: &HistoryEntry, grades: &[Grade], back: &str) -> Self {
         let date = export::format_date(e.date);
         let mut confirm = format!("Удалить попытку {date} по задаче #{}?", e.number);
-        if grades.len() == 1 {
-            confirm.push_str(" Это последняя попытка — задача тоже удалится.");
-        }
+        let (track, interval, retake, help, grade, css) = match e.detail {
+            Detail::List {
+                attempt_no,
+                interval,
+                ..
+            } => {
+                if grades.len() == 1 {
+                    confirm.push_str(" Это последняя попытка — задача тоже удалится.");
+                }
+                (
+                    Some(Track::new(grades, Some(attempt_no - 1))),
+                    Some(interval),
+                    false,
+                    help_name(e.help),
+                    grade_name(e.grade),
+                    grade_css(e.grade),
+                )
+            }
+            // Подпись результата уже говорит про помощь.
+            Detail::Control { retake, label, css } => (None, None, retake, "", label, css),
+        };
         let note = e.note.clone().unwrap_or_default();
         Self {
             id: e.attempt_id,
@@ -798,14 +926,15 @@ impl HistRow {
             url: e.url.clone(),
             letter: difficulty_letter(e.difficulty),
             difficulty_css: difficulty_css(e.difficulty),
-            track: Track::new(grades, Some(e.attempt_no - 1)),
+            track,
             pattern: e.pattern.clone(),
             minutes: e.minutes,
-            help: help_name(e.help),
-            grade: grade_name(e.grade),
-            grade_css: grade_css(e.grade),
+            help,
+            grade,
+            grade_css: css,
             sprint: e.mode.is_sprint(),
-            interval: e.interval,
+            interval,
+            retake,
             note_short: history::truncate_note(&note, NOTE_PREVIEW),
             note,
             edit_url: if back.is_empty() {
@@ -846,10 +975,12 @@ async fn history(State(state): State<AppState>, Query(q): Query<HistoryQuery>) -
 async fn history_page(state: &AppState, q: HistoryQuery) -> Result<HistoryPage, Fail> {
     let settings = load_settings(&state.pool).await?;
     let states = load_problem_states(&state.pool, &settings).await?;
+    let controls = load_controls(&state.pool).await?;
     let patterns = repo::list_patterns(&state.pool).await?;
     let (filter, errors) = q.filter();
 
-    let mut entries = history::flatten(&states);
+    let limits = effective_params(&settings).schedule;
+    let mut entries = history::flatten(&states, &controls, &limits);
     entries.reverse(); // новые сверху: (дата, id) по убыванию
     let all = entries.len();
     let found = history::filter(&entries, &filter);
@@ -935,12 +1066,14 @@ struct AttemptEditPage {
     error: Option<String>,
     cancel_url: String,
     cancel_label: &'static str,
+    control: bool,
 }
 
 fn render_edit(
     id: i64,
     number: i32,
     title: String,
+    control: bool,
     form: EditForm,
     error: Option<String>,
     status: StatusCode,
@@ -960,6 +1093,7 @@ fn render_edit(
         error,
         cancel_url,
         cancel_label,
+        control,
     });
     *resp.status_mut() = status;
     resp
@@ -993,7 +1127,16 @@ async fn attempt_edit(
             .and_then(card_path)
             .unwrap_or_else(|| q.qs()),
     };
-    render_edit(a.id, a.problem, a.title, form, None, StatusCode::OK)
+    let control = a.kind.is_control();
+    render_edit(
+        a.id,
+        a.problem,
+        a.title,
+        control,
+        form,
+        None,
+        StatusCode::OK,
+    )
 }
 
 async fn update_attempt(
@@ -1033,6 +1176,7 @@ async fn update_attempt(
                 a.id,
                 a.problem,
                 a.title,
+                a.kind.is_control(),
                 form,
                 Some(msg),
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -1202,7 +1346,7 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    const PASSWORD: &str = "correct horse";
+    pub(super) const PASSWORD: &str = "correct horse";
 
     fn app() -> Router {
         let pool = PgPool::connect_lazy("postgres://unused@localhost/unused").unwrap();
@@ -1213,7 +1357,7 @@ mod tests {
         ))
     }
 
-    async fn body(resp: Response) -> String {
+    pub(super) async fn body(resp: Response) -> String {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
@@ -1250,6 +1394,7 @@ mod tests {
             "/attempts/new",
             "/attempts/1/edit",
             "/problems/1",
+            "/controls/new",
             "/export.json",
             "/api/problems/1",
         ] {
@@ -1281,6 +1426,8 @@ mod tests {
             "/attempts/1",
             "/attempts/1/delete",
             "/problems/1",
+            "/problems/1/delete",
+            "/controls",
             "/settings",
             "/patterns",
             "/patterns/1",
@@ -1665,11 +1812,13 @@ mod tests {
             help: Help::None,
             note: Some("x".repeat(100)),
             mode: Mode::Learn,
-            attempt_no: 1,
             grade: Grade::Clean,
-            prev: 0,
-            interval: 3,
-            due: time::macros::date!(2026 - 08 - 06),
+            detail: Detail::List {
+                attempt_no: 1,
+                prev: 0,
+                interval: 3,
+                due: time::macros::date!(2026 - 08 - 06),
+            },
             url: None,
         };
         let r = HistRow::new(&e, &[Grade::Clean], "page=2");
@@ -1686,9 +1835,9 @@ mod tests {
 
     // --- Тесты с БД: docker compose up -d && cargo test -- --include-ignored ---
 
-    const NOON: &str = "2026-12-06T12:00:00Z";
+    pub(super) const NOON: &str = "2026-12-06T12:00:00Z";
 
-    async fn seed(pool: &PgPool, tz: &str) {
+    pub(super) async fn seed(pool: &PgPool, tz: &str) {
         sqlx::query("INSERT INTO settings (id, timezone) VALUES (1, $1)")
             .bind(tz)
             .execute(pool)
@@ -1721,7 +1870,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn first_pattern(pool: &PgPool) -> i32 {
+    pub(super) async fn first_pattern(pool: &PgPool) -> i32 {
         sqlx::query_scalar("SELECT id FROM patterns ORDER BY sort_order LIMIT 1")
             .fetch_one(pool)
             .await
@@ -1737,13 +1886,13 @@ mod tests {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
     }
 
-    struct Client {
+    pub(super) struct Client {
         app: Router,
         cookie: String,
     }
 
     impl Client {
-        async fn new(pool: PgPool, now: &'static str) -> Self {
+        pub(super) async fn new(pool: PgPool, now: &'static str) -> Self {
             let state = AppState::new(pool, "0123456789abcdef0123456789abcdef", PASSWORD)
                 .with_clock(Arc::new(move || now.parse().unwrap()));
             let app = router(state);
@@ -1758,7 +1907,7 @@ mod tests {
             Self { app, cookie }
         }
 
-        async fn get(&self, path: &str) -> Response {
+        pub(super) async fn get(&self, path: &str) -> Response {
             self.app
                 .clone()
                 .oneshot(
@@ -1771,7 +1920,7 @@ mod tests {
                 .unwrap()
         }
 
-        async fn post(&self, path: &str, form: &str, htmx: bool) -> Response {
+        pub(super) async fn post(&self, path: &str, form: &str, htmx: bool) -> Response {
             let mut req = Request::post(path)
                 .header(header::COOKIE, &self.cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
@@ -1786,7 +1935,7 @@ mod tests {
         }
     }
 
-    fn location(resp: &Response) -> String {
+    pub(super) fn location(resp: &Response) -> String {
         resp.headers()[header::LOCATION]
             .to_str()
             .unwrap()
@@ -2133,7 +2282,7 @@ mod tests {
     }
 
     /// Кусок страницы от `marker` до конца строки списка.
-    fn row_from<'a>(html: &'a str, marker: &str) -> &'a str {
+    pub(super) fn row_from<'a>(html: &'a str, marker: &str) -> &'a str {
         let rest = &html[html
             .find(marker)
             .unwrap_or_else(|| panic!("{marker}: {html}"))..];
@@ -2465,7 +2614,7 @@ mod tests {
         assert_eq!(v["attempts"].as_array().unwrap().len(), 1);
         assert_eq!(v["problems"][0]["title"], "Two Sum");
         assert_eq!(v["settings"]["timezone"], "UTC");
-        assert_eq!(v["format_version"], 2);
+        assert_eq!(v["format_version"], 3);
         assert_eq!(v["settings"]["mode"], "learn");
         assert_eq!(v["settings"]["sprint_max_interval"], 45);
         assert_eq!(v["attempts"][0]["mode"], "learn");
@@ -2484,7 +2633,7 @@ mod tests {
         let html = body(resp).await;
         let content = &html[html.find("<main").unwrap()..];
         assert!(
-            content.contains("<details class=\"block group\" open>"),
+            content.contains("<details class=\"block group\">"),
             "{html}"
         );
         assert!(content.contains("Arrays &#38; hashing"), "{html}");
@@ -3079,7 +3228,7 @@ mod tests {
         assert!(html.contains(r#"hx-post="/settings/mode""#), "{html}");
         assert!(
             html.contains(
-                r#"hx-confirm="Переключить на Подготовку? К повтору станет 1 задач (сейчас 0)""#
+                r#"hx-confirm="Переключить на Подготовку? К повтору станет 1 задач (сейчас 0). Топики: держатся 0 · шатко 0 · не держатся 0 · проверяются 0 · не проверены 1""#
             ),
             "{html}"
         );

@@ -24,16 +24,19 @@
     <a href="/problems">Сбросить</a>
   </div>
 </form>
-<p class="summary">Показано <b>{{ shown }}</b> из {{ all }}</p>
+<p class="summary">{{ summary }}</p>
+<p class="summary">Показано <b>{{ shown }}</b> из {{ all }}{% if shown_controls > 0 %} · контрольных {{ shown_controls }}{% endif %}</p>
 {% if groups.is_empty() %}
 <p class="empty">Ничего не найдено.</p>
 {% endif %}
 {% for g in groups %}
-<details class="block group" open>
+<details class="block group"{% if q.filtered() %} open{% endif %}>
   <summary>
     <span class="group-name">{{ g.pattern }}</span>
-    <span class="group-stats">задач {{ g.total }} · Clean {{ g.clean_pct }}% · к повтору {{ g.due }}{% if q.filtered() %} · показано {{ g.rows.len() }}{% endif %}</span>
+    <span class="topic-chip {{ g.state.css() }}">{{ g.state.label() }}</span>
+    {% if g.total > 0 %}<span class="group-stats">задач {{ g.total }} · Clean {{ g.clean_pct }}% · к повтору {{ g.due }}{% if q.filtered() %} · показано {{ g.rows.len() }}{% endif %}</span>{% endif %}
   </summary>
+  <h3 class="sub">В ротации ({{ g.rows.len() }})</h3>
   <ul class="rows">
     {% for r in g.rows %}
     <li class="row">
@@ -50,6 +53,30 @@
     </li>
     {% endfor %}
   </ul>
+  {% if !hide_controls %}
+  <h3 class="sub">Контрольные ({{ g.controls.len() }})</h3>
+  <p class="advice">{{ g.state.advice() }} · <a class="nowrap" href="/controls/new?pattern_id={{ g.pattern_id }}">+ контрольная</a></p>
+  <ul class="rows">
+    {% for c in g.controls %}
+    <li class="row">
+      <div class="head">
+        <span class="num">#{{ c.number }}</span>
+        <a class="title" href="/problems/{{ c.number }}">{{ c.title }}</a>
+        {% if let Some(u) = &c.url %}<a class="lc" href="{{ u }}" target="_blank" rel="noopener">LC ↗&#xFE0E;</a>{% endif %}
+        <span class="diff {{ c.difficulty_css }}">{{ c.letter }}</span>
+      </div>
+      <div class="meta">
+        {% if let Some(r) = c.result %}
+        <span class="grade {{ r.1 }}">{{ r.0 }}</span>
+        <span class="due">{{ c.details }}</span>
+        {% else %}
+        <span class="due">ждёт</span>
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </details>
 {% endfor %}
 {% endblock %}

@@ -7,7 +7,7 @@
   <label>Номер
     <input id="number" type="number" name="problem" required min="1" step="1" inputmode="numeric" value="{{ form.problem }}">
   </label>
-  <p id="hint" class="hint"></p>
+  <p id="hint" class="hint">{% if control %}Это контрольная: результат пойдёт в оценку топика{% endif %}</p>
   <label>Название
     <input id="title" type="text" name="title" required maxlength="200" value="{{ form.title }}">
   </label>
@@ -37,9 +37,9 @@
     <input type="date" name="solved_on" value="{% if form.solved_on.is_empty() %}{{ today }}{% else %}{{ form.solved_on }}{% endif %}">
   </label>
   <div class="actions big">
-    <button type="submit" name="help" value="None" class="res clean">Сам</button>
-    <button type="submit" name="help" value="Notes" class="res notes">По заметкам</button>
-    <button type="submit" name="help" value="Solution" class="res reset">Подсмотрел</button>
+    <button type="submit" name="help" value="None" class="res clean" data-list="Сам" data-control="Увидел сам">{% if control %}Увидел сам{% else %}Сам{% endif %}</button>
+    <button type="submit" name="help" value="Notes" class="res notes" data-list="По заметкам" data-control="С подсказкой">{% if control %}С подсказкой{% else %}По заметкам{% endif %}</button>
+    <button type="submit" name="help" value="Solution" class="res reset" data-list="Подсмотрел" data-control="Не увидел">{% if control %}Не увидел{% else %}Подсмотрел{% endif %}</button>
   </div>
 </form>
 <p><a href="/">← К очереди</a></p>
@@ -51,9 +51,14 @@
   var note = document.querySelector('textarea[name=note]');
   var locked = false, seq = 0, timer, looked = null;
   var autoNote = note.hasAttribute('data-auto') ? note.value : null;
-  function lock(on) {
+  function lock(on, control) {
     fields.forEach(function (el) { el.disabled = on; });
-    hint.textContent = on ? 'Задача уже есть — запишется новая попытка.' : '';
+    hint.textContent = !on ? '' : control
+      ? 'Это контрольная: результат пойдёт в оценку топика'
+      : 'Задача уже есть — запишется новая попытка.';
+    document.querySelectorAll('button[data-control]').forEach(function (b) {
+      b.textContent = b.getAttribute(control ? 'data-control' : 'data-list');
+    });
     locked = on;
   }
   // Убирает всё, что подставлено скриптом (или сервером); набранное руками не трогает.
@@ -77,7 +82,7 @@
         fields[0].value = p.title;
         fields[1].value = p.difficulty;
         fields[2].value = String(p.pattern_id);
-        lock(true);
+        lock(true, p.kind === 'control');
         // Подставляем последнюю заметку, не затирая то, что пользователь набрал сам.
         if (note.value === '' || note.value === autoNote) {
           autoNote = p.last_note || '';

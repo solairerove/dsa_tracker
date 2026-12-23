@@ -14,9 +14,9 @@
   </label>
   <label>Помощь
     <select name="help" required>
-      <option value="None"{% if form.help_is("None") %} selected{% endif %}>Сам</option>
-      <option value="Notes"{% if form.help_is("Notes") %} selected{% endif %}>По заметкам</option>
-      <option value="Solution"{% if form.help_is("Solution") %} selected{% endif %}>Подсмотрел</option>
+      <option value="None"{% if form.help_is("None") %} selected{% endif %}>{% if control %}Увидел сам{% else %}Сам{% endif %}</option>
+      <option value="Notes"{% if form.help_is("Notes") %} selected{% endif %}>{% if control %}С подсказкой{% else %}По заметкам{% endif %}</option>
+      <option value="Solution"{% if form.help_is("Solution") %} selected{% endif %}>{% if control %}Не увидел{% else %}Подсмотрел{% endif %}</option>
     </select>
   </label>
   <label>Заметка

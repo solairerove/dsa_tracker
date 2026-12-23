@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM problems WHERE number = $1 AND kind = 'list'\n           AND NOT EXISTS (SELECT 1 FROM attempts WHERE problem = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e517879ae30faa126c2e1cb7adbd0b98965259c06c4cbc3c2a825d900084be5a"
+}

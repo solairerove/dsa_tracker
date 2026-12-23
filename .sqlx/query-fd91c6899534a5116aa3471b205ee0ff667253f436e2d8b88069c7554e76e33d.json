@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO problems (number, title, difficulty, pattern_id, slug)\n               VALUES ($1, $2, $3, (SELECT id FROM patterns WHERE name = $4), $5)\n               ON CONFLICT (number) DO UPDATE\n               SET title = EXCLUDED.title, difficulty = EXCLUDED.difficulty,\n                   pattern_id = EXCLUDED.pattern_id, slug = EXCLUDED.slug",
+  "query": "UPDATE problems SET title = $2, difficulty = $3, pattern_id = $4, slug = $5, kind = $6\n         WHERE number = $1\n           AND ($6 <> 'list' OR EXISTS (SELECT 1 FROM attempts WHERE problem = $1))",
   "describe": {
     "columns": [],
     "parameters": {
@@ -19,11 +19,12 @@
             }
           }
         },
+        "Int4",
         "Text",
         "Text"
       ]
     },
     "nullable": []
   },
-  "hash": "31ad4f5e844bb63736f7de92c200683c3c184d35a3b5281f3ec7d14676344557"
+  "hash": "fd91c6899534a5116aa3471b205ee0ff667253f436e2d8b88069c7554e76e33d"
 }
